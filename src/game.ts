@@ -12,6 +12,8 @@ import { RainCloudManager } from './raincloud';
 import { ExcavatorManager } from './excavator';
 import { FiretruckManager } from './firetruck';
 import { WheelLoaderManager } from './wheelloader';
+import { GraderManager } from './grader';
+import { updateButtonInsets } from './buttonLayout';
 import { JeepManager } from './jeep';
 import { BackhoeManager } from './backhoe';
 import { WheeledExcavatorManager } from './wheeledexcavator';
@@ -63,6 +65,7 @@ export class Game {
   private excavator: ExcavatorManager;
   private firetruck: FiretruckManager;
   private wheelLoader: WheelLoaderManager;
+  private grader: GraderManager;
   private jeep: JeepManager;
   private backhoe: BackhoeManager;
   private wheeledExcavator: WheeledExcavatorManager;
@@ -101,6 +104,7 @@ export class Game {
     this.excavator = new ExcavatorManager();
     this.firetruck = new FiretruckManager();
     this.wheelLoader = new WheelLoaderManager();
+    this.grader = new GraderManager();
     this.jeep = new JeepManager();
     this.backhoe = new BackhoeManager();
     this.wheeledExcavator = new WheeledExcavatorManager();
@@ -279,10 +283,20 @@ export class Game {
       this.jeep,
       this.wheeledExcavator,
       this.purplePlane,
+      this.grader,
     ]
       .filter(v => v.isActive)
       .map(v => ({ x: v.x, y: v.y }));
     this.wheelLoader.update(dt, this.balloons.filter(b => !b.loaded), poppers);
+
+    // Grade after the other toys have claimed their balloons. A loader release
+    // can clear the shared dragged flag while a finger is still down.
+    let targets = this.balloons;
+    if (this.drags.size && !this.grader.isAvailable) {
+      const held = new Set([...this.drags.values()].map(drag => drag.balloon));
+      targets = targets.filter(b => !held.has(b));
+    }
+    this.grader.update(dt, targets, b => this.tapBalloon(b));
 
     // Update surprise events
     this.surprise.update(dt);
@@ -338,6 +352,7 @@ export class Game {
       entry(this.jeep, (v) => r.drawJeep(v), true),
       entry(this.backhoe, (v) => r.drawBackhoe(v), true),
       entry(this.wheeledExcavator, (v) => r.drawWheeledExcavator(v), true),
+      entry(this.grader, (v) => r.drawGrader(v), true),
       entry(this.helicopter, (v) => r.drawHelicopter(v), false),
       entry(this.plane, (v) => r.drawPlane(v), false),
       entry(this.purplePlane, (v) => r.drawPurplePlane(v), false),
@@ -401,6 +416,7 @@ export class Game {
     lit(this.jeep);
     lit(this.backhoe);
     lit(this.wheeledExcavator);
+    lit(this.grader);
 
     // Darts and helicopter ride above the balloons
     this.renderer.drawDarts(this.helicopter.darts);
@@ -450,7 +466,7 @@ export class Game {
       this.renderer.drawTractorButton(this.tractor);
       this.renderer.drawExcavatorButton(this.excavator);
       this.renderer.drawFiretruckButton(this.firetruck);
-      // The opposite edge now carries a matching six-button summon column.
+      this.renderer.drawGraderButton(this.grader);
       this.renderer.drawRainCloudButton(this.rainCloud);
       this.renderer.drawWheelLoaderButton(this.wheelLoader);
       this.renderer.drawJeepButton(this.jeep);
@@ -601,6 +617,10 @@ export class Game {
         this.audio.playFiretruckSpawn();
         return;
       }
+      if (this.grader.trySpawn(x, y)) {
+        this.audio.playGraderSpawn();
+        return;
+      }
       if (this.rainCloud.trySpawn(x, y)) {
         this.audio.playRainSpawn();
         return;
@@ -651,6 +671,7 @@ export class Game {
       }
 
       if (b.isDraggable) {
+        this.grader.cancelLift(b);
         b.dragged = true;
         this.drags.set(id, { balloon: b, startX: x, startY: y, moved: false });
       } else {
@@ -759,6 +780,7 @@ export class Game {
     this.excavator.clear();
     this.firetruck.clear();
     this.wheelLoader.clear();
+    this.grader.clear();
     this.jeep.clear();
     this.backhoe.clear();
     this.wheeledExcavator.clear();
@@ -845,6 +867,8 @@ export class Game {
     this.firetruck.setScreenSize(this.width, this.height);
     this.wheelLoader.reset();
     this.wheelLoader.setScreenSize(this.width, this.height);
+    this.grader.reset();
+    this.grader.setScreenSize(this.width, this.height);
     this.jeep.reset();
     this.jeep.setScreenSize(this.width, this.height);
     this.backhoe.reset();
@@ -943,6 +967,7 @@ export class Game {
     this.height = window.innerHeight;
     this.canvas.width = Math.round(this.width * this.dpr);
     this.canvas.height = Math.round(this.height * this.dpr);
+    updateButtonInsets(this.canvas);
     this.surprise.setScreenSize(this.width, this.height);
     this.helicopter.setScreenSize(this.width, this.height);
     this.plane.setScreenSize(this.width, this.height);
@@ -952,6 +977,7 @@ export class Game {
     this.excavator.setScreenSize(this.width, this.height);
     this.firetruck.setScreenSize(this.width, this.height);
     this.wheelLoader.setScreenSize(this.width, this.height);
+    this.grader.setScreenSize(this.width, this.height);
     this.jeep.setScreenSize(this.width, this.height);
     this.backhoe.setScreenSize(this.width, this.height);
     this.wheeledExcavator.setScreenSize(this.width, this.height);

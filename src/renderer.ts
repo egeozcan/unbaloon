@@ -95,6 +95,10 @@ import {
   WHEELLOADER_WHEEL_HUB,
   WHEELLOADER_BEACON_COLOR,
   WHEELLOADER_DETAIL_COLOR,
+  GRADER_BLADE_DX,
+  GRADER_BLADE_HALF,
+  GRADER_GOLD,
+  GRADER_TEAL,
   JEEP_BODY_COLOR,
   JEEP_BODY_DARK,
   JEEP_SEAT_COLOR,
@@ -141,6 +145,7 @@ import type { RainCloudManager } from './raincloud';
 import type { ExcavatorManager } from './excavator';
 import type { FiretruckManager } from './firetruck';
 import type { WheelLoaderManager } from './wheelloader';
+import type { GraderManager } from './grader';
 import type { JeepManager } from './jeep';
 import type { BackhoeManager } from './backhoe';
 import type { WheeledExcavatorManager } from './wheeledexcavator';
@@ -3848,6 +3853,144 @@ export class Renderer {
       ctx.stroke();
       ctx.restore();
     }
+  }
+
+  // ── Motor grader ─────────────────────────────────────────────────────────
+
+  drawGrader(grader: GraderManager): void {
+    if (grader.alpha <= 0) return;
+    this.ctx.save();
+    this.ctx.globalAlpha = grader.alpha;
+    this.drawGraderRig(grader.x, grader.y + grader.size * 0.43, grader.size,
+      grader.wheelPhase, grader.bladeTilt, grader.bladePulse);
+    this.ctx.restore();
+  }
+
+  drawGraderButton(grader: GraderManager): void {
+    if (grader.isActive) return;
+    const { buttonX: x, buttonY: y, buttonRadius: r } = grader;
+    this.drawNewVehicleButton(
+      x, y, r, grader.isAvailable, grader.buttonPulse, GRADER_TEAL, grader.cooldownProgress,
+      () => this.drawGraderRig(x, y + r * 0.4, r * 1.72, 0, 1, 0, true), 'grader',
+    );
+  }
+
+  // Side elevation in a 200-unit wheelbase drawing, with the ground at y=0.
+  private drawGraderRig(
+    x: number, ground: number, size: number, travel: number, tilt: number, pulse: number, icon = false,
+  ): void {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.translate(x, ground);
+    ctx.scale(size / 200, size / 200);
+    ctx.lineJoin = ctx.lineCap = 'round';
+    const ink = '#253946';
+    const orange = '#B45D12';
+    const panel = (x: number, y: number, w: number, h: number, radius: number, fill: string) => {
+      ctx.fillStyle = fill;
+      this.roundedRectPath(x, y, w, h, radius);
+      ctx.fill();
+    };
+
+    // The high, open gooseneck leaves daylight above the mid-mounted blade.
+    ctx.beginPath();
+    ctx.moveTo(-26, -28);
+    ctx.quadraticCurveTo(8, -54, 51, -54);
+    ctx.lineTo(81, -20);
+    ctx.strokeStyle = orange;
+    ctx.lineWidth = 14;
+    ctx.stroke();
+    ctx.strokeStyle = GRADER_GOLD;
+    ctx.lineWidth = 10;
+    ctx.stroke();
+    if (!icon) {
+      ctx.strokeStyle = '#FFED94';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-18, -39);
+      ctx.quadraticCurveTo(10, -57, 51, -57);
+      ctx.lineTo(72, -34);
+      ctx.stroke();
+      panel(61, -49, 10, 8, 3, GRADER_TEAL);
+      panel(66, -48, 5, 6, 2, '#FFFAD1');
+      panel(-84, -68, 6, 24, 2, ink);
+      panel(-86, -70, 10, 5, 2, '#49626C');
+    }
+
+    // Engine, tandem bogie, glazed cab and sunny overhanging roof.
+    panel(-98, -51, 84, 31, 7, orange);
+    panel(-97, -51, 83, 25, 6, GRADER_GOLD);
+    panel(-96, -28, 79, 12, 4, GRADER_TEAL);
+    panel(-55, -83, 42, 52, 5, GRADER_TEAL);
+    panel(-50, -78, 32, 32, 3, '#77D8FC');
+    ctx.fillStyle = '#DDF8FF';
+    ctx.beginPath();
+    ctx.moveTo(-48, -77);
+    ctx.lineTo(-27, -77);
+    ctx.lineTo(-49, -55);
+    ctx.closePath();
+    ctx.fill();
+    panel(-55, -44, 42, 13, 3, GRADER_GOLD);
+    panel(-60, -88, 52, 8, 4, GRADER_GOLD);
+    panel(-46, -96, 12, 9, 4, '#FF672E');
+    if (!icon) {
+      panel(-46, -90, 13, 3, 1, ink);
+      panel(-43, -95, 4, 4, 2, '#FFF1B6');
+      panel(-54, -87, 40, 2, 1, '#FFF1AD');
+      panel(-42, -79, 3, 34, 1, GRADER_TEAL);
+      panel(-50, -42, 9, 3, 1, ink);
+      panel(-98, -45, 5, 9, 2, '#FF492E');
+      for (let i = 0; i < 5; i++) panel(-88 + 6 * i, -46, 3, 10, 1.5, GRADER_TEAL);
+      panel(-97, -35, 75, 4, 2, '#FFDD60');
+    }
+
+    // Twin hydraulic links follow the blade as it lifts and changes pitch.
+    const bladeX = 200 * GRADER_BLADE_DX;
+    const half = 200 * GRADER_BLADE_HALF;
+    const bladeY = -19 - 9 * (1 - Math.abs(tilt)) - 6 * pulse;
+    ctx.strokeStyle = GRADER_TEAL;
+    ctx.lineWidth = icon ? 6 : 4;
+    ctx.beginPath();
+    ctx.moveTo(1, -46);
+    ctx.lineTo(bladeX + 4, bladeY);
+    ctx.lineTo(34, -52);
+    ctx.stroke();
+    if (!icon) {
+      panel(-3, -50, 8, 8, 4, orange);
+      panel(30, -56, 8, 8, 4, orange);
+    }
+    ctx.save();
+    ctx.translate(bladeX, bladeY);
+    ctx.rotate(tilt * 0.26);
+    panel(-half, -9, half * 2, 19, 3, ink);
+    panel(-half + 2, -7, half * 2 - 4, 13, 2, '#93C6D9');
+    panel(-half, -9, half * 2, 4, 2, '#E7FCFF');
+    if (!icon) {
+      for (let i = -20; i <= 20; i += 10) panel(i - 1, 2, 2.5, 2.5, 1, '#476477');
+      panel(-half + 1, -6, 5, 12, 2, GRADER_GOLD);
+      panel(half - 6, -6, 5, 12, 2, GRADER_GOLD);
+    }
+    if (pulse > 0) {
+      ctx.globalAlpha *= pulse;
+      ctx.fillStyle = '#FFFFD2';
+      for (const side of [-1, 1]) {
+        const dx = side * (half + 3);
+        const dy = -14 - 18 * (1 - pulse);
+        ctx.beginPath();
+        ctx.moveTo(dx, dy - 11);
+        ctx.quadraticCurveTo(dx, dy, dx + 8, dy);
+        ctx.quadraticCurveTo(dx, dy, dx, dy + 11);
+        ctx.quadraticCurveTo(dx, dy, dx - 8, dy);
+        ctx.quadraticCurveTo(dx, dy, dx, dy - 11);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+
+    for (const wx of [-80, -40, 80]) {
+      this.drawToyWheel(wx, -19, 17, travel * 200 / size, '#28313E', GRADER_GOLD, ink);
+    }
+    ctx.restore();
   }
 
   // ── New right-column toy vehicles ──────────────────────────────────────────

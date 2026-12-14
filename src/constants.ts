@@ -565,3 +565,14 @@ export const PURPLE_PLANE_WINDOW_COLOR = '#D8F4FF';
 export const PURPLE_PLANE_ACCENT_COLOR = '#F2C94C';
 export const PURPLE_PLANE_PROP_COLOR = '#2A2F38';
 export const PURPLE_PLANE_TRAIL_COLOR = '#C9A7FF';
+
+// Motor grader — the blade between the axles skims a row of low balloons.
+export const GRADER_LIFETIME = 30;
+export const GRADER_COOLDOWN = 35;
+export const GRADER_FADE_DURATION = 1.2;
+export const GRADER_TURN_DURATION = 0.36;
+export const GRADER_LIFT_DURATION = 0.35;
+export const GRADER_BLADE_DX = 0.05; // from the centre, in body lengths
+export const GRADER_BLADE_HALF = 0.15;
+export const GRADER_GOLD = '#FFBC26';
+export const GRADER_TEAL = '#165561';

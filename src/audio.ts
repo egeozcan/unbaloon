@@ -884,6 +884,11 @@ export class AudioManager {
     clunk.stop(now + 0.94);
   }
 
+  playGraderSpawn(): void {
+    this.playTone(85, 145, 0.48, 'triangle', 0.1);
+    this.playTone(330, 495, 0.23, 'sine', 0.055, 0.16);
+  }
+
   // ── Right-column vehicle sounds ────────────────────────────────────────────
 
   playJeepSpawn(): void {
