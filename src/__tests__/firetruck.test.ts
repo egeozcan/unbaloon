@@ -9,21 +9,21 @@ import { Balloon } from '../balloon';
 import {
   FIRETRUCK_LIFETIME,
   FIRETRUCK_COOLDOWN,
-  FIRETRUCK_SLOW_FACTOR,
+  FIRETRUCK_LIFT_SPEED,
   FIRETRUCK_MAX_SWIVEL,
 } from '../constants';
 
-// Lightweight stand-in for a balloon the truck can hose. Counts the slow calls (the
+// Lightweight stand-in for a balloon the truck can hose. Counts the lift calls (the
 // manager's only responsibility toward a balloon) and mirrors the real
-// Balloon.applyWaterSlow clamp so the recorded factor reads true.
+// Balloon.applyWaterLift top-up so the recorded boost reads true.
 class FakeTarget implements SprayTarget {
   loaded = false;
-  waterSlow = 1;
+  waterLift = 0;
   sprayCalls = 0;
   constructor(public x: number, public y: number) {}
-  applyWaterSlow(): void {
+  applyWaterLift(): void {
     this.sprayCalls++;
-    this.waterSlow = Math.min(this.waterSlow, FIRETRUCK_SLOW_FACTOR);
+    this.waterLift = FIRETRUCK_LIFT_SPEED;
   }
 }
 
@@ -203,13 +203,13 @@ describe('FiretruckManager', () => {
   });
 
   describe('hosing balloons', () => {
-    it('wets a balloon sitting in the jet above the truck', () => {
+    it('boosts a balloon sitting in the jet above the truck', () => {
       const t = make();
       t.spawn();
       const b = new FakeTarget(t.nozzleX, t.nozzleY - 160); // straight up, within reach
       for (let i = 0; i < 10; i++) t.update(1 / 60, [b]);
       expect(b.sprayCalls).toBeGreaterThan(0);
-      expect(b.waterSlow).toBe(FIRETRUCK_SLOW_FACTOR);
+      expect(b.waterLift).toBe(FIRETRUCK_LIFT_SPEED);
     });
 
     it('ignores a balloon outside the spray cone', () => {
@@ -220,8 +220,8 @@ describe('FiretruckManager', () => {
       const overhead = new FakeTarget(t.nozzleX, t.nozzleY - 80);
       const aside = new FakeTarget(t.nozzleX + 300, t.nozzleY - 30);
       for (let i = 0; i < 30; i++) t.update(1 / 60, [overhead, aside]);
-      expect(overhead.waterSlow).toBe(FIRETRUCK_SLOW_FACTOR);
-      expect(aside.waterSlow).toBe(1);
+      expect(overhead.waterLift).toBe(FIRETRUCK_LIFT_SPEED);
+      expect(aside.waterLift).toBe(0);
     });
 
     it('ignores a balloon below the nozzle (the jet sprays upward)', () => {
@@ -230,7 +230,7 @@ describe('FiretruckManager', () => {
       const below = new FakeTarget(t.nozzleX, t.nozzleY + 60);
       for (let i = 0; i < 30; i++) t.update(1 / 60, [below]);
       expect(below.sprayCalls).toBe(0);
-      expect(below.waterSlow).toBe(1);
+      expect(below.waterLift).toBe(0);
     });
 
     it('ignores a balloon risen out of the jet’s reach', () => {
@@ -239,7 +239,7 @@ describe('FiretruckManager', () => {
       const high = new FakeTarget(t.nozzleX, t.nozzleY - t.sprayRange - 60);
       for (let i = 0; i < 30; i++) t.update(1 / 60, [high]);
       expect(high.sprayCalls).toBe(0);
-      expect(high.waterSlow).toBe(1);
+      expect(high.waterLift).toBe(0);
       expect(t.aimAngle).toBeCloseTo(UP, 2); // not even targeted, so the monitor rests up
     });
 
@@ -250,7 +250,7 @@ describe('FiretruckManager', () => {
       loaded.loaded = true;
       for (let i = 0; i < 30; i++) t.update(1 / 60, [loaded]);
       expect(loaded.sprayCalls).toBe(0);
-      expect(loaded.waterSlow).toBe(1);
+      expect(loaded.waterLift).toBe(0);
     });
 
     it('does not spray while idle or in cooldown', () => {
@@ -261,7 +261,7 @@ describe('FiretruckManager', () => {
       const idleTarget = new FakeTarget(t.nozzleX, t.nozzleY - 120);
       for (let i = 0; i < 30; i++) t.update(1 / 60, [idleTarget]);
       expect(idleTarget.sprayCalls).toBe(0);
-      expect(idleTarget.waterSlow).toBe(1);
+      expect(idleTarget.waterLift).toBe(0);
       // Drive to cooldown (no targets on the transition frame), then confirm a balloon
       // where the now-gone truck stood is untouched.
       t.spawn();
@@ -270,13 +270,14 @@ describe('FiretruckManager', () => {
       const cdTarget = new FakeTarget(t.nozzleX, t.nozzleY - 120);
       t.update(1 / 60, [cdTarget]);
       expect(cdTarget.sprayCalls).toBe(0);
-      expect(cdTarget.waterSlow).toBe(1);
+      expect(cdTarget.waterLift).toBe(0);
     });
 
-    it('slows a real balloon kept under the jet well below a free one', () => {
+    it('boosts a real balloon kept in the jet well above a free one', () => {
       // A hosed balloon overhead vs an identical free balloon: both forced to the same
-      // rise speed; the truck tracks and wets the first every frame (slow applied after
-      // it moves, matching the game's update order), so it should rise markedly less.
+      // rise speed; the truck tracks and boosts the first every frame (lift applied
+      // after it moves, matching the game's update order), so it should rise markedly
+      // faster — herded up toward the flying vehicles.
       const t = make();
       t.spawn();
       const startY = t.nozzleY - 40;
@@ -288,30 +289,29 @@ describe('FiretruckManager', () => {
       hosed.y = startY;
       free.x = free.baseX = 60; // far from the truck, never sprayed
       free.y = startY;
-      for (let i = 0; i < 180; i++) {
-        hosed.update(1 / 60);    // balloons move & recover first…
+      for (let i = 0; i < 60; i++) {
+        hosed.update(1 / 60);    // balloons move & decay first…
         free.update(1 / 60);
-        t.update(1 / 60, [hosed]); // …then the truck re-applies the slow to the hosed one
+        t.update(1 / 60, [hosed]); // …then the truck re-applies the boost to the hosed one
       }
       const hosedRise = startY - hosed.y;
       const freeRise = startY - free.y;
-      expect(hosedRise).toBeGreaterThan(0);
       expect(freeRise).toBeGreaterThan(0);
-      expect(hosedRise).toBeLessThan(freeRise * 0.6); // meaningfully throttled
+      expect(hosedRise).toBeGreaterThan(freeRise * 1.5); // meaningfully boosted skyward
     });
 
-    it('lets a hosed balloon dry out and speed back up once the jet moves off it', () => {
-      // The truck claims nothing, so a wet balloon must recover on its own (like rain).
+    it('lets the boost fade once the jet moves off a balloon', () => {
+      // The truck claims nothing, so a boosted balloon must settle on its own.
       const t = make();
       t.spawn();
       const b = new Balloon(800, 600);
       b.x = b.baseX = t.nozzleX;
       b.y = t.nozzleY - 160;
-      for (let i = 0; i < 30; i++) { b.update(1 / 60); t.update(1 / 60, [b]); } // wet it
-      expect(b.rainSlow).toBeLessThan(1);
-      // Jet off it (dropped from the spray list): it dries and returns to full speed.
+      for (let i = 0; i < 30; i++) { b.update(1 / 60); t.update(1 / 60, [b]); } // in the jet
+      expect(b.waterLift).toBeGreaterThan(0);
+      // Jet off it (dropped from the spray list): the boost decays back to nothing.
       for (let i = 0; i < 120; i++) { b.update(1 / 60); t.update(1 / 60, []); }
-      expect(b.rainSlow).toBe(1);
+      expect(b.waterLift).toBe(0);
     });
   });
 

@@ -21,13 +21,16 @@ export type RainCloudState = 'idle' | 'active' | 'cooldown';
 // The shape the rain cloud needs from a balloon. Balloon satisfies this
 // structurally, so the manager stays decoupled and unit-testable with fakes. The
 // cloud never moves or claims a balloon — it only reads its position and calls
-// `applyRainSlow()` on the ones under its downpour, so everything here is read-only
-// except that one effect. `loaded` is read to skip balloons the tractor is holding.
+// `applyRainWeight()` on the ones under its downpour (soaking them so heavy they
+// sink), so everything here is read-only except that one effect. `loaded` is read
+// to skip balloons the tractor is holding; `radiusY` to stop weighing on balloons
+// already resting at the floor.
 export interface RainTarget {
   readonly x: number;
   readonly y: number;
+  readonly radiusY: number;
   readonly loaded: boolean;
-  applyRainSlow(): void;
+  applyRainWeight(): void;
 }
 
 export class RainCloudManager {
@@ -168,8 +171,9 @@ export class RainCloudManager {
 
   // ── Per-frame update ───────────────────────────────────────────────────────
 
-  // Wanders the cloud and slows any balloon under the downpour. The cloud claims
-  // nothing, so there is no callback: it just calls `applyRainSlow()` on targets.
+  // Wanders the cloud and weighs down any balloon under the downpour, sinking it
+  // toward the ground vehicles. The cloud claims nothing, so there is no callback:
+  // it just calls `applyRainWeight()` on targets.
   update<T extends RainTarget>(dt: number, balloons: T[]): void {
     this.animTime += dt;
 
@@ -231,25 +235,31 @@ export class RainCloudManager {
     this.targetX = this.clampX(t);
   }
 
-  // Slow every free balloon sitting in the column of rain below the cloud. The
-  // gate uses the cloud base (where the visible downpour starts), so the slowed
-  // zone lines up with the drawn rain rather than reaching up into the cloud body.
+  // Weigh down every free balloon sitting in the column of rain below the cloud,
+  // sinking it toward the floor. The top gate uses the cloud base (where the
+  // visible downpour starts), so the soaked zone lines up with the drawn rain
+  // rather than reaching up into the cloud body. The floor gate stops weighing on
+  // balloons already resting at the bottom: recovery then lifts them a touch, the
+  // rain catches them again, and they bob gently at the floor — in easy reach of
+  // the ground vehicles — until the cloud moves on.
   private rainOn<T extends RainTarget>(balloons: T[]): void {
     const cx = this.x;
     const half = this.rainHalfWidth;
     const rainTop = this.cloudBaseY;
+    const floor = this.screenHeight;
     for (const b of balloons) {
       if (b.loaded) continue;          // the tractor owns loaded balloons
       if (b.y < rainTop) continue;     // rain only falls on balloons below the cloud base
+      if (b.y + b.radiusY >= floor) continue; // resting at the floor — let it bob, not sink away
       if (b.x < cx - half || b.x > cx + half) continue;
-      b.applyRainSlow();
+      b.applyRainWeight();
     }
   }
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
 
   // Remove the cloud without starting a cooldown (used when the finale begins).
-  // Balloons it was slowing recover on their own — nothing to release.
+  // Balloons it was soaking dry off and recover on their own — nothing to release.
   clear(): void {
     this.state = 'idle';
     this.lifeTimer = 0;

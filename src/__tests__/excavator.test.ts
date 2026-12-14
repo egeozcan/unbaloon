@@ -9,10 +9,13 @@ import { Balloon } from '../balloon';
 import {
   EXCAVATOR_LIFETIME,
   EXCAVATOR_COOLDOWN,
+  EXCAVATOR_DEVOUR_DELAY,
 } from '../constants';
 
-// Lightweight stand-in for a balloon the excavator can grab and chomp. Mirrors the
-// writable fields the manager mutates; `chomp()` decrements layers like Balloon.tap.
+// Lightweight stand-in for a balloon the excavator can grab and devour. Mirrors the
+// writable fields the manager mutates; `chomp()` decrements layers like Balloon.tap
+// (used where a test wants the balloon to survive a bite), while `devour()` pops
+// outright like the game's real chomp callback (Game.chompBalloon).
 class FakeTarget implements GrabTarget {
   baseX: number;
   loaded = false;
@@ -37,6 +40,10 @@ class FakeTarget implements GrabTarget {
   chomp(): void {
     this.layers -= 1;
     if (this.layers <= 0) this.alive = false;
+  }
+  devour(): void {
+    this.layers = 0;
+    this.alive = false;
   }
 }
 
@@ -235,17 +242,40 @@ describe('ExcavatorManager', () => {
       expect(b.x).toBeCloseTo(ex.bucketX, 5);
     });
 
-    it('sheds a layer per chomp until a multi-layer balloon pops', () => {
+    it('devours in one bite: a single chomp pops even a many-layer balloon', () => {
+      // The game's chomp callback pops the balloon outright (Game.chompBalloon), so
+      // one bite is all it ever takes — unlike the tractor's layer-by-layer taps.
       const ex = make();
       ex.spawn();
       const b = new FakeTarget(ex.x, 300, 4);
       let chomps = 0;
-      run(ex, [b], (t) => { chomps++; (t as FakeTarget).chomp(); }, () => !b.alive, 900);
-      expect(chomps).toBeGreaterThanOrEqual(4);
+      run(ex, [b], (t) => { chomps++; (t as FakeTarget).devour(); }, () => !b.alive, 900);
+      expect(chomps).toBe(1);
+      expect(b.alive).toBe(false);
+      expect(b.loaded).toBe(false); // released once devoured
+    });
+
+    it('savors the catch: no bite at the grab, one big chomp after the devour delay', () => {
+      const ex = make();
+      ex.spawn();
+      const b = new FakeTarget(ex.x, 300, 1);
+      let chomps = 0;
+      const onChomp = (t: GrabTarget) => { chomps++; (t as FakeTarget).devour(); };
+      run(ex, [b], onChomp, () => b.loaded, 600); // run until the bucket catches it
+      expect(b.loaded).toBe(true);
+      expect(chomps).toBe(0); // the old design bit immediately on grab — this must not
+      // Still hauling / savoring half a delay later: no bite yet.
+      for (let i = 0; i < Math.floor((EXCAVATOR_DEVOUR_DELAY / 2) * 60); i++) {
+        ex.update(1 / 60, [b], onChomp);
+      }
+      expect(chomps).toBe(0);
+      // Give it the rest of the haul and the savoring beat: exactly one devouring bite.
+      for (let i = 0; i < 300; i++) ex.update(1 / 60, [b], onChomp);
+      expect(chomps).toBe(1);
       expect(b.alive).toBe(false);
     });
 
-    it('fully pops a real multi-layer Balloon overhead', () => {
+    it('fully pops a real multi-layer Balloon overhead in one chomp', () => {
       const ex = make();
       ex.spawn();
       const b = new Balloon(800, 600);
@@ -253,7 +283,8 @@ describe('ExcavatorManager', () => {
       b.x = ex.x;
       b.baseX = b.x;
       b.y = 300;
-      run(ex, [b], (t) => (t as Balloon).tap(), () => b.state === 'popping' || b.state === 'dead', 1200);
+      // Mirror Game.chompBalloon: collapse the count, then tap — a full pop at once.
+      run(ex, [b], (t) => { (t as Balloon).number = 1; (t as Balloon).tap(); }, () => b.state === 'popping' || b.state === 'dead', 1200);
       expect(['popping', 'dead']).toContain(b.state);
     });
 

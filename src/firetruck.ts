@@ -21,22 +21,23 @@ export type FiretruckState = 'idle' | 'active' | 'cooldown';
 // The slice of a balloon the fire truck needs. Balloon satisfies this structurally,
 // so the manager stays decoupled and unit-testable with fakes. Like the rain cloud
 // the truck *claims nothing* — it only reads a balloon's position (to aim at the
-// nearest one and to test the spray cone) and calls `applyWaterSlow()` on the ones
+// nearest one and to test the spray cone) and calls `applyWaterLift()` on the ones
 // the jet hits, so everything here is read-only except that one effect. `loaded` is
 // read to skip balloons the tractor / excavator are carrying.
 export interface SprayTarget {
   readonly x: number;
   readonly y: number;
   readonly loaded: boolean;
-  applyWaterSlow(): void;
+  applyWaterLift(): void;
 }
 
 // An autonomous fire truck: summoned from its own button, it trundles along the floor
 // to get under the nearest balloon, swivels a roof-mounted water monitor to track it,
-// and hoses an upward fan of water. Every balloon caught in the spray cone rises
-// slowly while wet and recovers once clear — the truck owns nothing, so when it fades
-// the balloons simply speed back up (like the rain cloud). It roams and works on its
-// own, like the bulldozer / excavator.
+// and hoses an upward fan of water. Every balloon caught in the spray cone is boosted
+// skyward — herded up toward the flying vehicles — and the boost fades once clear.
+// The truck owns nothing, so when it fades the balloons return to their own gentle
+// rise (the rain cloud is its opposite number, sinking balloons DOWN toward the
+// ground crew). It roams and works on its own, like the bulldozer / excavator.
 export class FiretruckManager {
   state: FiretruckState = 'idle';
 
@@ -180,8 +181,8 @@ export class FiretruckManager {
   // ── Per-frame update ───────────────────────────────────────────────────────
 
   // Wanders the truck under the nearest balloon, swivels the monitor to track it, and
-  // wets every balloon in the jet. The truck claims nothing, so there is no callback:
-  // it just calls `applyWaterSlow()` on the targets the spray cone covers.
+  // boosts every balloon in the jet. The truck claims nothing, so there is no callback:
+  // it just calls `applyWaterLift()` on the targets the spray cone covers.
   update<T extends SprayTarget>(dt: number, balloons: T[]): void {
     this.animTime += dt;
 
@@ -205,7 +206,7 @@ export class FiretruckManager {
     this.drive(goalX, dt);
     this.aim(dt);
 
-    // Wet every free balloon the jet covers (the target plus any of its neighbours).
+    // Boost every free balloon the jet covers (the target plus any of its neighbours).
     this.sprayOn(balloons);
 
     if (this.lifeTimer >= FIRETRUCK_LIFETIME) {
@@ -282,9 +283,9 @@ export class FiretruckManager {
     return Math.max(lo, Math.min(hi, angle));
   }
 
-  // Wet every free balloon inside the spray cone: within the jet's reach of the
+  // Boost every free balloon inside the spray cone: within the jet's reach of the
   // nozzle and within the cone half-angle of the current aim. Like the rain, the
-  // gate is purely read-only — it just calls applyWaterSlow on the covered balloons.
+  // gate is purely read-only — it just calls applyWaterLift on the covered balloons.
   private sprayOn<T extends SprayTarget>(balloons: T[]): void {
     const nx = this.nozzleX;
     const ny = this.nozzleY;
@@ -296,17 +297,17 @@ export class FiretruckManager {
       const dy = b.y - ny;
       const dist = Math.hypot(dx, dy);
       if (dist > range) continue;
-      if (dist < 1e-3) { b.applyWaterSlow(); continue; } // sitting on the nozzle
+      if (dist < 1e-3) { b.applyWaterLift(); continue; } // sitting on the nozzle
       let diff = Math.atan2(dy, dx) - this.aimAngle;
       diff = ((diff + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
-      if (Math.abs(diff) <= half) b.applyWaterSlow();
+      if (Math.abs(diff) <= half) b.applyWaterLift();
     }
   }
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
 
   // Remove the truck without starting a cooldown (used when the finale begins).
-  // Balloons it was wetting recover on their own — nothing to release.
+  // Balloons it was boosting settle back on their own — nothing to release.
   clear(): void {
     this.target = null;
     this.state = 'idle';

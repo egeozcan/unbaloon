@@ -24,9 +24,10 @@ import {
   SPECIAL_CAT_COLOR,
   SPECIAL_FROG_COLOR,
   SPECIAL_BIRD_COLOR,
-  RAIN_SLOW_FACTOR,
+  RAIN_SINK_FACTOR,
   RAIN_SLOW_RECOVERY,
-  FIRETRUCK_SLOW_FACTOR,
+  FIRETRUCK_LIFT_SPEED,
+  FIRETRUCK_LIFT_DECAY,
 } from './constants';
 
 export type BalloonState = 'floating' | 'squeezing' | 'popping' | 'dead';
@@ -62,13 +63,17 @@ export class Balloon {
   // the other vehicles all skip a loaded balloon).
   loaded: boolean = false;
 
-  // Rise-speed multiplier (1 = full speed) — the shared "wet" slow channel. The rain
-  // cloud and the firefighter's hose each drive this down toward their slow floor
-  // (RAIN_SLOW_FACTOR / FIRETRUCK_SLOW_FACTOR) each frame a balloon sits under their
-  // water; whichever wets more wins (it only ever clamps lower). It recovers back to
-  // 1 on its own once clear, so the slow is purely transient — no source ↔ balloon
-  // ownership needed. See RainCloudManager / FiretruckManager.
+  // Rise-speed multiplier (1 = full speed) — the rain's "soaked" channel. The rain
+  // cloud drives this down to RAIN_SINK_FACTOR (negative: a rained-on balloon is so
+  // heavy it sinks, drifting down toward the ground vehicles) each frame a balloon
+  // sits under its downpour. It recovers back to 1 on its own once clear, so the
+  // effect is purely transient — no cloud ↔ balloon ownership needed.
   rainSlow: number = 1;
+
+  // Extra upward speed (CSS px/s) from the fire truck's water jet — the hose boosts
+  // balloons skyward, toward the flying vehicles. Refreshed each frame a balloon
+  // sits in the jet; decays to 0 once clear. Opposite number to the rain's sink.
+  waterLift: number = 0;
 
   // Special type / finale
   specialType?: SpecialType;
@@ -151,19 +156,19 @@ export class Balloon {
     return !this.specialType && !this.isFinale;
   }
 
-  // The rain cloud calls this each frame a balloon is in its downpour, nudging the
-  // rise-speed multiplier down to the slow floor. Only ever slows (never speeds),
-  // so overlapping calls are harmless; recovery happens in the per-frame update.
-  applyRainSlow(): void {
-    this.rainSlow = Math.min(this.rainSlow, RAIN_SLOW_FACTOR);
+  // The rain cloud calls this each frame a balloon is in its downpour, driving the
+  // rise-speed multiplier down past zero so the soaked balloon sinks. Only ever
+  // clamps lower, so overlapping calls are harmless; recovery happens in the
+  // per-frame update.
+  applyRainWeight(): void {
+    this.rainSlow = Math.min(this.rainSlow, RAIN_SINK_FACTOR);
   }
 
-  // The firefighter calls this each frame a balloon is in its water jet — the same
-  // transient wet-slow as the rain, just toward the hose's own floor. Shares the
-  // rainSlow channel (clamps lower), so a balloon under both rain and hose simply
-  // takes whichever slow is stronger.
-  applyWaterSlow(): void {
-    this.rainSlow = Math.min(this.rainSlow, FIRETRUCK_SLOW_FACTOR);
+  // The firefighter calls this each frame a balloon is in its water jet, topping up
+  // the upward boost. A balloon under both rain and hose rises: the jet's push
+  // out-muscles the rain's weight (the hose is the stronger, closer stream).
+  applyWaterLift(): void {
+    this.waterLift = FIRETRUCK_LIFT_SPEED;
   }
 
   hitTest(px: number, py: number): boolean {
@@ -234,37 +239,49 @@ export class Balloon {
       if (this.isFinale && this.y <= this.screenHeight / 2) {
         this.y = this.screenHeight / 2;
       } else {
-        this.y -= this.speed * this.rainSlow * dt;
+        this.y -= (this.speed * this.rainSlow + this.waterLift) * dt;
       }
       this.swayTime += dt;
       this.x = this.baseX + Math.sin(this.swayTime * SWAY_FREQUENCY * Math.PI * 2 + this.swayOffset) * SWAY_AMPLITUDE;
     }
     this.recoverRainSlow(dt);
+    this.decayWaterLift(dt);
     this.scaleX = 1;
     this.scaleY = 1;
     this.animTime += dt;
   }
 
-  // Ease the rain slow factor back to full speed. Run AFTER the move so the value
+  // Ease the rain weight back to full rise speed. Run AFTER the move so the value
   // the cloud last set is the one actually integrated this frame — otherwise a
-  // balloon under continuous rain would move at 0.35 + recovery·dt (frame-rate
-  // dependent) instead of exactly RAIN_SLOW_FACTOR. The cloud re-applies the slow
-  // each frame it stays in the downpour (see RainCloudManager.rainOn), so recovery
-  // only actually takes hold once the balloon drifts clear or the cloud fades.
+  // balloon under continuous rain would move at RAIN_SINK_FACTOR + recovery·dt
+  // (frame-rate dependent) instead of exactly RAIN_SINK_FACTOR. The cloud
+  // re-applies the weight each frame it stays in the downpour (see
+  // RainCloudManager.rainOn), so recovery only takes hold once the balloon drifts
+  // clear or the cloud fades.
   private recoverRainSlow(dt: number): void {
     if (this.rainSlow < 1) {
       this.rainSlow = Math.min(1, this.rainSlow + RAIN_SLOW_RECOVERY * dt);
     }
   }
 
+  // Fade the hose's upward boost once the balloon leaves the jet. Run after the
+  // move for the same reason as recoverRainSlow: the value the truck last set is
+  // the one integrated this frame (the truck re-applies it each frame in the jet).
+  private decayWaterLift(dt: number): void {
+    if (this.waterLift > 0) {
+      this.waterLift = Math.max(0, this.waterLift - FIRETRUCK_LIFT_DECAY * dt);
+    }
+  }
+
   private updateSqueeze(dt: number): void {
     // Also keep floating during squeeze (unless dragged or loaded on the trailer)
     if (!this.dragged && !this.loaded) {
-      this.y -= this.speed * this.rainSlow * dt;
+      this.y -= (this.speed * this.rainSlow + this.waterLift) * dt;
       this.swayTime += dt;
       this.x = this.baseX + Math.sin(this.swayTime * SWAY_FREQUENCY * Math.PI * 2 + this.swayOffset) * SWAY_AMPLITUDE;
     }
     this.recoverRainSlow(dt); // after the move — see updateFloating
+    this.decayWaterLift(dt);
 
     this.squeezeTimer += dt;
     const t = Math.min(this.squeezeTimer / SQUEEZE_DURATION, 1);

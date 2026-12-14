@@ -13,7 +13,6 @@ import {
   CONFETTI_HEIGHT,
   DART_LENGTH,
   DART_WIDTH,
-  DART_COLOR,
   DART_TIP_COLOR,
   HELICOPTER_BODY_COLOR,
   HELICOPTER_BODY_DARK,
@@ -28,9 +27,7 @@ import {
   PLANE_PROP_COLOR,
   MISSILE_LENGTH,
   MISSILE_WIDTH,
-  MISSILE_BODY_COLOR,
   MISSILE_NOSE_COLOR,
-  MISSILE_FIN_COLOR,
   MISSILE_FLAME_COLOR,
   BULLDOZER_BODY_COLOR,
   BULLDOZER_BODY_DARK,
@@ -50,8 +47,6 @@ import {
   TRACTOR_TRAILER_COLOR,
   TRACTOR_TRAILER_DARK,
   TRACTOR_DETAIL_COLOR,
-  RAIN_CLOUD_COLOR,
-  RAIN_CLOUD_LIGHT,
   RAIN_CLOUD_DARK,
   RAIN_DROP_COLOR,
   RAIN_DROP_COUNT,
@@ -151,6 +146,9 @@ import type { BackhoeManager } from './backhoe';
 import type { WheeledExcavatorManager } from './wheeledexcavator';
 import type { PurplePlaneManager } from './purpleplane';
 
+// Chunky rounded display face for balloon numerals (falls back gracefully).
+const NUMERAL_FONT = '"Baloo 2", "Arial Rounded MT Bold", "SF Pro Rounded", "Nunito", "Varela Round", system-ui, sans-serif';
+
 interface PlanePalette {
   body: string;
   wing: string;
@@ -179,6 +177,95 @@ export class Renderer {
   private ctx: CanvasRenderingContext2D;
 
   constructor(ctx: CanvasRenderingContext2D) {
+    this.ctx = ctx;
+  }
+
+  // ── Pop afterglow (renderer-owned, purely cosmetic) ──────────────────────────
+  private poppedSeen = new WeakSet<Balloon>();
+  private popFx: Array<{
+    kind: 'confetti' | 'numeral';
+    x: number; y: number; vx: number; vy: number;
+    rot: number; spin: number; size: number;
+    color: string; age: number; life: number; text?: string;
+  }> = [];
+  private popFxTime = -1;
+
+  private spawnPopFx(b: Balloon): void {
+    const special = b.specialType !== undefined || b.isFinale;
+    if (!special) {
+      this.popFx.push({
+        kind: 'numeral', x: b.x, y: b.y, vx: 0, vy: -70, rot: 0, spin: 0,
+        size: b.radiusY, color: b.color, age: 0, life: 0.38, text: String(b.number || 1),
+      });
+    }
+    const palette = special
+      ? RAINBOW_GRADIENT_COLORS
+      : [b.color, '#FFD23F', '#3FA2FF', '#FF5FA8', b.color, '#4CCB6A'];
+    const n = 26;
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + Math.random() * 0.4;
+      const sp = 140 + Math.random() * 180;
+      this.popFx.push({
+        kind: 'confetti',
+        x: b.x + Math.cos(a) * b.radiusX * 0.4,
+        y: b.y + Math.sin(a) * b.radiusY * 0.4,
+        vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 120,
+        rot: Math.random() * 6, spin: (Math.random() - 0.5) * 18,
+        size: Math.max(4, b.radiusX * (0.08 + Math.random() * 0.05)),
+        color: palette[i % palette.length], age: 0, life: 0.9 + Math.random() * 0.4,
+      });
+    }
+  }
+
+  /** Lingering confetti + floating numerals after pops. Call once per frame. */
+  drawPopFx(): void {
+    const now = (typeof performance !== 'undefined' ? performance.now() : Date.now()) / 1000;
+    const dt = this.popFxTime < 0 ? 0 : Math.min(0.05, now - this.popFxTime);
+    this.popFxTime = now;
+    if (this.popFx.length === 0) return;
+    const ctx = this.ctx;
+    for (const f of this.popFx) {
+      f.age += dt;
+      if (f.kind === 'confetti') {
+        f.vx *= 1 - 2.2 * dt;          // air drag
+        f.vy = f.vy * (1 - 2.2 * dt) + 520 * dt; // gravity
+      }
+      f.x += f.vx * dt;
+      f.y += f.vy * dt;
+      f.rot += f.spin * dt;
+    }
+    this.popFx = this.popFx.filter(f => f.age < f.life);
+    for (const f of this.popFx) {
+      const k = f.age / f.life;
+      ctx.save();
+      if (f.kind === 'numeral') {
+        // Crisp and opaque while it floats; then a quick swell-and-vanish (a
+        // half-transparent outlined glyph reads as a muddy ghost).
+        // Ease-out-back "punch" over the first third, then drift and vanish.
+        const u = Math.min(1, k * 2.2);
+        const c1 = 1.70158;
+        const back = 1 + (c1 + 1) * Math.pow(u - 1, 3) + c1 * Math.pow(u - 1, 2);
+        const out = k < 0.55 ? 0 : (k - 0.55) / 0.45;
+        ctx.translate(f.x, f.y);
+        const sc = (0.8 + 0.4 * back) * (1 + 0.6 * out);
+        ctx.scale(sc, sc);
+        this.drawNumeral(f.text!, f.size, f.color, 1 - out * out);
+      } else {
+        ctx.globalAlpha = k < 0.7 ? 1 : 1 - (k - 0.7) / 0.3;
+        ctx.translate(f.x, f.y);
+        ctx.rotate(f.rot);
+        ctx.scale(1, Math.cos(f.rot * 1.3)); // flutter
+        ctx.fillStyle = f.color;
+        ctx.fillRect(-f.size, -f.size * 0.5, f.size * 2, f.size);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+        ctx.fillRect(-f.size, -f.size * 0.5, f.size * 2, f.size * 0.3);
+      }
+      ctx.restore();
+    }
+  }
+
+  /** Redirect subsequent drawing (e.g. into the offscreen actor layer). */
+  setContext(ctx: CanvasRenderingContext2D): void {
     this.ctx = ctx;
   }
 
@@ -239,20 +326,38 @@ export class Renderer {
     ctx.restore(); // end body clip
 
     // --- Number: drawn over the body, never rotated, with a subtle drop shadow ---
-    const fontSize = Math.round(ry * 0.7);
-    ctx.font = `bold ${fontSize}px sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.save();
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.28)';
-    ctx.shadowBlur = Math.max(2, ry * 0.06);
-    ctx.shadowOffsetY = Math.max(1, ry * 0.03);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.96)';
-    ctx.fillText(String(b.number), 0, ry * 0.02);
-    ctx.restore();
+    this.drawNumeral(String(b.number), ry, b.color, 1);
 
     this.drawKnotAndString(rx, ry, b.color, edgeColor, t);
 
+    ctx.restore();
+  }
+
+  // A sticker-style numeral: dark balloon-tinted outline under a white face, with
+  // a soft drop shadow and a faint top sheen. Drawn at the local origin.
+  private drawNumeral(text: string, ry: number, color: string, alpha: number): void {
+    const ctx = this.ctx;
+    const fontSize = Math.round(ry * 0.74);
+    ctx.save();
+    ctx.globalAlpha *= alpha;
+    ctx.font = `800 ${fontSize}px ${NUMERAL_FONT}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    const y = ry * 0.04;
+    ctx.shadowColor = 'rgba(10, 20, 50, 0.32)';
+    ctx.shadowBlur = Math.max(2, ry * 0.08);
+    ctx.shadowOffsetY = Math.max(1, ry * 0.04);
+    ctx.lineWidth = Math.max(2, ry * 0.13);
+    ctx.strokeStyle = this.shadeColor(color, -0.5);
+    ctx.strokeText(text, 0, y);
+    ctx.shadowColor = 'transparent';
+    const face = ctx.createLinearGradient(0, y - fontSize * 0.5, 0, y + fontSize * 0.5);
+    face.addColorStop(0, '#FFFFFF');
+    face.addColorStop(0.55, '#FFFFFF');
+    face.addColorStop(1, this.shadeColor(color, 0.72));
+    ctx.fillStyle = face;
+    ctx.fillText(text, 0, y);
     ctx.restore();
   }
 
@@ -396,8 +501,8 @@ export class Renderer {
       -rx * 0.20 + sway, stringTop + stringLen * 0.72,
       sway * 0.6, stringTop + stringLen
     );
-    ctx.strokeStyle = 'rgba(120, 120, 120, 0.85)';
-    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = 'rgba(96, 92, 110, 0.8)';
+    ctx.lineWidth = Math.max(1.5, rx * 0.035);
     ctx.lineCap = 'round';
     ctx.stroke();
   }
@@ -485,11 +590,12 @@ export class Renderer {
 
   private drawAnimalFace(type: string, rx: number, ry: number): void {
     const ctx = this.ctx;
-    const s = Math.min(rx, ry) * 0.4;
+    const s = Math.min(rx, ry) * 0.62;
     ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
-    ctx.lineWidth = 2;
+    ctx.lineWidth = Math.max(2.5, s * 0.09);
     ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
 
     switch (type) {
       case 'animal-cat': {
@@ -504,11 +610,17 @@ export class Renderer {
         ctx.lineTo(s * 0.4, -s);
         ctx.lineTo(s * 0.7, -s * 0.3);
         ctx.fill();
-        // Eyes
+        // Eyes with dark pupils and catch-lights.
         ctx.beginPath();
-        ctx.arc(-s * 0.25, 0, s * 0.08, 0, Math.PI * 2);
-        ctx.arc(s * 0.25, 0, s * 0.08, 0, Math.PI * 2);
+        ctx.ellipse(-s * 0.25, 0, s * 0.12, s * 0.14, 0, 0, Math.PI * 2);
+        ctx.ellipse(s * 0.25, 0, s * 0.12, s * 0.14, 0, 0, Math.PI * 2);
         ctx.fill();
+        ctx.fillStyle = '#1E2A44';
+        ctx.beginPath();
+        ctx.ellipse(-s * 0.24, s * 0.02, s * 0.05, s * 0.1, 0, 0, Math.PI * 2);
+        ctx.ellipse(s * 0.26, s * 0.02, s * 0.05, s * 0.1, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
         // "w" mouth
         ctx.beginPath();
         ctx.moveTo(-s * 0.2, s * 0.25);
@@ -528,7 +640,7 @@ export class Renderer {
         ctx.arc(s * 0.3, -s * 0.15, s * 0.2, 0, Math.PI * 2);
         ctx.fill();
         // Pupils
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+        ctx.fillStyle = '#1E2A44';
         ctx.beginPath();
         ctx.arc(-s * 0.3, -s * 0.15, s * 0.08, 0, Math.PI * 2);
         ctx.arc(s * 0.3, -s * 0.15, s * 0.08, 0, Math.PI * 2);
@@ -541,17 +653,37 @@ export class Renderer {
         break;
       }
       case 'animal-bird': {
-        // Eyes
+        // Big friendly eyes: white sclera, dark pupil, catch-light.
+        for (const ex of [-s * 0.26, s * 0.26]) {
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+          ctx.beginPath();
+          ctx.ellipse(ex, -s * 0.14, s * 0.17, s * 0.2, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#1E2A44';
+          ctx.beginPath();
+          ctx.ellipse(ex + s * 0.03, -s * 0.1, s * 0.09, s * 0.11, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#FFFFFF';
+          ctx.beginPath();
+          ctx.arc(ex + s * 0.06, -s * 0.15, s * 0.035, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        // Rosy cheeks.
+        ctx.fillStyle = 'rgba(255, 140, 160, 0.5)';
         ctx.beginPath();
-        ctx.arc(-s * 0.2, -s * 0.1, s * 0.06, 0, Math.PI * 2);
-        ctx.arc(s * 0.2, -s * 0.1, s * 0.06, 0, Math.PI * 2);
+        ctx.ellipse(-s * 0.42, s * 0.14, s * 0.1, s * 0.06, 0, 0, Math.PI * 2);
+        ctx.ellipse(s * 0.42, s * 0.14, s * 0.1, s * 0.06, 0, 0, Math.PI * 2);
         ctx.fill();
-        // Beak
-        ctx.fillStyle = '#FFD700';
+        // Beak with a lit upper mandible.
+        const beak = ctx.createLinearGradient(0, s * 0.05, 0, s * 0.36);
+        beak.addColorStop(0, '#FFE066');
+        beak.addColorStop(1, '#F59E0B');
+        ctx.fillStyle = beak;
         ctx.beginPath();
-        ctx.moveTo(0, s * 0.05);
-        ctx.lineTo(-s * 0.15, s * 0.25);
-        ctx.lineTo(s * 0.15, s * 0.25);
+        ctx.moveTo(-s * 0.16, s * 0.08);
+        ctx.quadraticCurveTo(0, s * 0.02, s * 0.16, s * 0.08);
+        ctx.quadraticCurveTo(s * 0.04, s * 0.38, 0, s * 0.36);
+        ctx.quadraticCurveTo(-s * 0.04, s * 0.38, -s * 0.16, s * 0.08);
         ctx.closePath();
         ctx.fill();
         break;
@@ -563,26 +695,61 @@ export class Renderer {
     const ctx = this.ctx;
     const t = b.popProgress;
 
-    // Expanding and fading balloon body
+    // Expanding and fading balloon body, with a bright flash and shockwave ring.
     if (t < 0.5) {
       const expandT = t / 0.5;
-      const scale = 1 + (POP_EXPAND_SCALE - 1) * expandT;
+      const ease = 1 - (1 - expandT) * (1 - expandT);
+      const scale = 1 + (POP_EXPAND_SCALE - 1) * ease;
       const alpha = 1 - expandT;
+      const rx = b.radiusX * scale;
+      const ry = b.radiusY * scale;
       ctx.save();
-      ctx.globalAlpha = alpha;
       ctx.translate(b.x, b.y);
+      ctx.globalAlpha = alpha * 0.85;
+      const body = ctx.createRadialGradient(-rx * 0.3, -ry * 0.35, rx * 0.05, 0, 0, ry);
+      body.addColorStop(0, this.shadeColor(b.color, 0.45));
+      body.addColorStop(0.6, b.color);
+      body.addColorStop(1, this.withAlpha(b.color, 0));
       ctx.beginPath();
-      ctx.ellipse(0, 0, b.radiusX * scale, b.radiusY * scale, 0, 0, Math.PI * 2);
-      ctx.fillStyle = b.color;
+      ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fillStyle = body;
       ctx.fill();
+
+      // Shockwave ring.
+      const ringR = b.radiusY * (1 + 0.9 * ease);
+      ctx.globalAlpha = alpha;
+      ctx.lineWidth = Math.max(1.5, b.radiusX * 0.2 * (1 - expandT));
+      ctx.strokeStyle = this.withAlpha(this.shadeColor(b.color, 0.55), 0.95);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, ringR * (b.radiusX / b.radiusY), ringR, 0, 0, Math.PI * 2);
+      ctx.stroke();
+
+      // Additive flash at the instant of the pop.
+      if (expandT < 0.7) {
+        const f = 1 - expandT / 0.7;
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = f * 0.9;
+        const fr = b.radiusY * (1.2 + 0.5 * ease);
+        const flash = ctx.createRadialGradient(0, 0, 0, 0, 0, fr);
+        flash.addColorStop(0, 'rgba(255, 255, 240, 1)');
+        flash.addColorStop(0.35, this.withAlpha(this.shadeColor(b.color, 0.5), 0.6));
+        flash.addColorStop(1, this.withAlpha(b.color, 0));
+        ctx.fillStyle = flash;
+        ctx.fillRect(-fr, -fr, fr * 2, fr * 2);
+      }
       ctx.restore();
+    }
+
+    if (!this.poppedSeen.has(b)) {
+      this.poppedSeen.add(b);
+      this.spawnPopFx(b);
     }
 
     // Particles — star balloons get star-shaped
     if (b.specialType === 'star') {
       this.drawStarParticles(b.particles);
     } else {
-      this.drawParticles(b.particles);
+      this.drawParticles(b.particles, Math.max(1, b.radiusX / 24));
     }
 
     // Animal silhouette floating up
@@ -631,18 +798,109 @@ export class Renderer {
     ctx.restore();
   }
 
-  private drawParticles(particles: Particle[]): void {
+  private drawParticles(particles: Particle[], scale: number = 1): void {
     const ctx = this.ctx;
-    for (const p of particles) {
+    for (let i = 0; i < particles.length; i++) {
+      const p = particles[i];
       if (p.age >= PARTICLE_LIFETIME) continue;
-      const alpha = 1 - p.age / PARTICLE_LIFETIME;
+      const life = p.age / PARTICLE_LIFETIME;
+      // Stay solid and shrink away (fading translucent shards read as grey smudges).
+      const alpha = life < 0.8 ? 1 : 1 - (life - 0.8) / 0.2;
+      const r = p.radius * scale * (1.25 - life * 0.75);
+      ctx.save();
+      // Soft additive glow so the burst reads as lit.
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = alpha * 0.35;
+      const hr = r * 2.4;
+      const halo = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, hr);
+      halo.addColorStop(0, this.withAlpha(this.shadeColor(p.color, 0.4), 0.9));
+      halo.addColorStop(1, this.withAlpha(p.color, 0));
+      ctx.fillStyle = halo;
+      ctx.fillRect(p.x - hr, p.y - hr, hr * 2, hr * 2);
+
+      // Tumbling curved latex shards (a big one plus a trailing scrap), lit on
+      // their outer face.
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = alpha;
+      const spin = (i % 2 ? 1 : -1) * (7 + (i % 3) * 3);
+      const heading = Math.atan2(p.vy, p.vx);
+      const shardAt = (sx: number, sy: number, sr: number, rot: number) => {
+        ctx.save();
+        ctx.translate(sx, sy);
+        ctx.rotate(rot);
+        const flip = Math.cos(rot * 0.9);
+        const inner = flip < 0; // tumbling: show the matte inside of the latex
+        ctx.scale(1, (inner ? -1 : 1) * (0.3 + 0.7 * Math.abs(flip))); // flutter
+        // Chunky rounded latex petal with one soft torn notch (friendly, not spiky).
+        ctx.beginPath();
+        ctx.moveTo(-sr * 1.0, sr * 0.1);
+        ctx.bezierCurveTo(-sr * 0.95, -sr * 0.85, sr * 0.85, -sr * 0.95, sr * 1.05, -sr * 0.05);
+        ctx.bezierCurveTo(sr * 0.75, sr * 0.3, sr * 0.3, sr * 0.1, sr * 0.05, sr * 0.38);
+        ctx.quadraticCurveTo(-sr * 0.55, sr * 0.62, -sr * 1.0, sr * 0.1);
+        ctx.closePath();
+        const shard = ctx.createLinearGradient(0, -sr * 0.9, 0, sr * 0.45);
+        if (inner) {
+          shard.addColorStop(0, this.shadeColor(p.color, -0.18));
+          shard.addColorStop(1, this.shadeColor(p.color, -0.42));
+        } else {
+          shard.addColorStop(0, this.shadeColor(p.color, 0.45));
+          shard.addColorStop(0.45, p.color);
+          shard.addColorStop(1, this.shadeColor(p.color, -0.3));
+        }
+        ctx.fillStyle = shard;
+        ctx.fill();
+        ctx.strokeStyle = this.shadeColor(p.color, -0.45);
+        ctx.lineWidth = Math.max(0.8, sr * 0.06);
+        ctx.stroke();
+        if (!inner) {
+          ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
+          ctx.beginPath();
+          ctx.ellipse(-sr * 0.2, -sr * 0.45, sr * 0.28, sr * 0.08, -0.25, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.strokeStyle = this.withAlpha(this.shadeColor(p.color, inner ? 0.1 : 0.6), 0.8);
+        ctx.lineWidth = Math.max(0.8, sr * 0.08);
+        ctx.beginPath();
+        ctx.moveTo(-sr * 0.85, -sr * 0.15);
+        ctx.bezierCurveTo(-sr * 0.75, -sr * 0.72, sr * 0.62, -sr * 0.8, sr * 0.9, -sr * 0.12);
+        ctx.stroke();
+        ctx.restore();
+      };
+      const big = r * (1.2 + 0.5 * ((i * 7) % 5) / 4); // 1.2–1.7× size variety
+      shardAt(p.x, p.y, big, heading + p.age * spin);
+      shardAt(p.x - p.vx * 0.07, p.y - p.vy * 0.07 + 6, big * 0.55, heading + 1.7 - p.age * spin * 1.3);
+      // Confetti fleck drifting off to the side of each shard.
+      const side = (i % 2 ? 1 : -1) * p.age * 60 * scale;
+      const fx = p.x - (p.vy / 200) * side;
+      const fy = p.y + (p.vx / 200) * side + p.age * p.age * 120;
+      ctx.restore();
       ctx.save();
       ctx.globalAlpha = alpha;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
-      ctx.fillStyle = p.color;
-      ctx.fill();
+      ctx.translate(fx, fy);
+      ctx.rotate(p.age * spin * 1.5);
+      ctx.fillStyle = i % 3 === 1 ? '#FFFFFF' : this.shadeColor(p.color, 0.3);
+      ctx.fillRect(-r * 0.45, -r * 0.22, r * 0.9, r * 0.44);
       ctx.restore();
+
+      // Every third fragment trails a twinkling sparkle.
+      if (i % 3 === 0 && life < 0.8) {
+        const tw = Math.max(0, Math.sin(p.age * 20 + i));
+        const sx = p.x - p.vx * 0.04;
+        const sy = p.y - p.vy * 0.04;
+        const sr = r * (0.6 + 0.6 * tw);
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = alpha * (0.4 + 0.6 * tw);
+        ctx.fillStyle = '#FFFBEA';
+        ctx.beginPath();
+        ctx.moveTo(sx, sy - sr * 1.6);
+        ctx.quadraticCurveTo(sx, sy, sx + sr * 1.6, sy);
+        ctx.quadraticCurveTo(sx, sy, sx, sy + sr * 1.6);
+        ctx.quadraticCurveTo(sx, sy, sx - sr * 1.6, sy);
+        ctx.quadraticCurveTo(sx, sy, sx, sy - sr * 1.6);
+        ctx.fill();
+        ctx.restore();
+      }
     }
   }
 
@@ -667,22 +925,83 @@ export class Renderer {
     if (t < 0.3) alpha = t / 0.3;
     else if (t < 0.7) alpha = 1;
     else alpha = 1 - (t - 0.7) / 0.3;
-    ctx.save();
-    ctx.globalAlpha = alpha * 0.5;
     const cx = width / 2;
     const cy = height * 0.6;
-    const baseRadius = Math.min(width, height) * 0.35;
-    const bandWidth = baseRadius * 0.04;
-    RAINBOW_GRADIENT_COLORS.forEach((color, i) => {
-      const r = baseRadius - i * bandWidth * 2;
-      if (r <= 0) return;
+    const outer = Math.min(width, height) * 0.42;
+    // The arc paints itself in from the left as it appears.
+    const sweep = Math.min(1, t / 0.3);
+    const art = this.rainbowArt(outer);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    if (sweep < 1) {
       ctx.beginPath();
-      ctx.arc(cx, cy, r, Math.PI, 0);
-      ctx.strokeStyle = color;
-      ctx.lineWidth = bandWidth;
-      ctx.stroke();
-    });
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, outer * 1.2, Math.PI, Math.PI + Math.PI * sweep);
+      ctx.closePath();
+      ctx.clip();
+    }
+    if (art) {
+      ctx.drawImage(art.canvas, cx - art.half, cy - art.half, art.half * 2, art.half);
+    } else {
+      this.paintRainbowBand(ctx, cx, cy, outer, 0.6);
+    }
     ctx.restore();
+  }
+
+  private rainbowCache: { outer: number; canvas: HTMLCanvasElement; half: number } | null = null;
+
+  // Pre-rendered band + halo with legs feathered out by an alpha mask (no seams).
+  private rainbowArt(outer: number): { canvas: HTMLCanvasElement; half: number } | null {
+    if (typeof document === 'undefined') return null;
+    if (this.rainbowCache && this.rainbowCache.outer === outer) return this.rainbowCache;
+    const scale = Math.min(2, (typeof window !== 'undefined' && window.devicePixelRatio) || 1);
+    const half = outer * 1.15;
+    const c = document.createElement('canvas');
+    c.width = Math.ceil(half * 2 * scale);
+    c.height = Math.ceil(half * scale);
+    const g = c.getContext('2d');
+    if (!g) return null;
+    g.scale(scale, scale);
+    this.paintRainbowBand(g, half, half, outer, 0.62);
+    g.globalCompositeOperation = 'destination-out';
+    const fade = g.createLinearGradient(0, half * 0.5, 0, half);
+    fade.addColorStop(0, 'rgba(0,0,0,0)');
+    fade.addColorStop(1, 'rgba(0,0,0,1)');
+    g.fillStyle = fade;
+    g.fillRect(0, 0, half * 2, half);
+    this.rainbowCache = { outer, canvas: c, half };
+    return this.rainbowCache;
+  }
+
+  private paintRainbowBand(g: CanvasRenderingContext2D, cx: number, cy: number, outer: number, bandAlpha: number): void {
+    const inner = outer * 0.72;
+    const band = g.createRadialGradient(cx, cy, inner, cx, cy, outer);
+    const cols = RAINBOW_GRADIENT_COLORS.slice().reverse(); // violet inside, red outside
+    band.addColorStop(0, this.withAlpha(cols[0], 0));
+    cols.forEach((c, i) => band.addColorStop(0.1 + (i / (cols.length - 1)) * 0.8, c));
+    band.addColorStop(1, this.withAlpha(cols[cols.length - 1], 0));
+    g.save();
+    g.globalAlpha = bandAlpha;
+    g.fillStyle = band;
+    g.beginPath();
+    g.arc(cx, cy, outer, Math.PI, 0);
+    g.arc(cx, cy, inner, 0, Math.PI, true);
+    g.closePath();
+    g.fill();
+    // Faint luminous halo hugging the band.
+    g.globalAlpha = 0.3;
+    g.globalCompositeOperation = 'lighter';
+    const glow = g.createRadialGradient(cx, cy, inner * 0.9, cx, cy, outer * 1.1);
+    glow.addColorStop(0, 'rgba(255,255,255,0)');
+    glow.addColorStop(0.5, 'rgba(255,250,235,0.35)');
+    glow.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = glow;
+    g.beginPath();
+    g.arc(cx, cy, outer * 1.1, Math.PI, 0);
+    g.arc(cx, cy, inner * 0.9, 0, Math.PI, true);
+    g.closePath();
+    g.fill();
+    g.restore();
   }
 
   private drawConfetti(event: ActiveEvent): void {
@@ -747,16 +1066,37 @@ export class Renderer {
       }
       const alpha = Math.min(1, 1 - (eventAge - duration + 0.5) / 0.5);
       if (alpha <= 0) continue;
+      // Soap film: nearly clear body, iridescent rim, crisp specular crescent.
+      const R = b.radius;
       ctx.save();
-      ctx.globalAlpha = alpha * 0.35;
+      ctx.globalAlpha = alpha;
+      const film = ctx.createRadialGradient(b.x, b.y, R * 0.55, b.x, b.y, R);
+      film.addColorStop(0, 'rgba(255, 255, 255, 0.03)');
+      film.addColorStop(0.8, 'rgba(200, 230, 255, 0.10)');
+      film.addColorStop(1, 'rgba(255, 255, 255, 0.28)');
+      ctx.fillStyle = film;
       ctx.beginPath();
-      ctx.arc(b.x, b.y, b.radius, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(150, 200, 255, 1)';
+      ctx.arc(b.x, b.y, R, 0, Math.PI * 2);
       ctx.fill();
-      // Highlight
+      const swirl = eventAge * 0.8 + b.x * 0.01;
+      const hues = ['rgba(120, 230, 255, 0.6)', 'rgba(255, 140, 230, 0.55)', 'rgba(255, 236, 120, 0.55)', 'rgba(140, 255, 190, 0.5)'];
+      ctx.lineWidth = Math.max(1.5, R * 0.06);
+      for (let k = 0; k < hues.length; k++) {
+        const a0 = swirl + (k / hues.length) * Math.PI * 2;
+        ctx.strokeStyle = hues[k];
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, R * 0.97, a0, a0 + (Math.PI * 2) / hues.length + 0.05);
+        ctx.stroke();
+      }
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = Math.max(1.5, R * 0.08);
+      ctx.lineCap = 'round';
       ctx.beginPath();
-      ctx.arc(b.x - b.radius * 0.25, b.y - b.radius * 0.25, b.radius * 0.2, 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
+      ctx.arc(b.x, b.y, R * 0.78, Math.PI * 1.1, Math.PI * 1.45);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
+      ctx.beginPath();
+      ctx.arc(b.x + R * 0.45, b.y + R * 0.45, R * 0.07, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
@@ -774,31 +1114,42 @@ export class Renderer {
       ctx.save();
       ctx.translate(d.x, d.y);
       ctx.rotate(angle);
-      // Shaft
-      ctx.strokeStyle = DART_COLOR;
-      ctx.lineWidth = DART_WIDTH;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(-DART_LENGTH, 0);
-      ctx.lineTo(DART_LENGTH * 0.4, 0);
-      ctx.stroke();
-      // Pointed tip
-      ctx.fillStyle = DART_TIP_COLOR;
-      ctx.beginPath();
-      ctx.moveTo(DART_LENGTH, 0);
-      ctx.lineTo(DART_LENGTH * 0.4, -DART_WIDTH);
-      ctx.lineTo(DART_LENGTH * 0.4, DART_WIDTH);
-      ctx.closePath();
+      const L = DART_LENGTH;
+      const W = DART_WIDTH;
+      // Speed streak.
+      const streak = ctx.createLinearGradient(-L * 2.6, 0, -L, 0);
+      streak.addColorStop(0, 'rgba(255, 255, 255, 0)');
+      streak.addColorStop(1, 'rgba(255, 255, 255, 0.7)');
+      ctx.fillStyle = streak;
+      ctx.fillRect(-L * 2.6, -W * 0.35, L * 1.6, W * 0.7);
+      // Fletching: two bright feathers.
+      ctx.fillStyle = '#FFC928';
+      for (const sgn of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(-L * 0.55, 0);
+        ctx.quadraticCurveTo(-L * 0.9, sgn * W * 1.6, -L * 1.15, sgn * W * 1.3);
+        ctx.lineTo(-L * 0.95, 0);
+        ctx.closePath();
+        ctx.fill();
+      }
+      // Foam body with a soft cylindrical shade.
+      const fb = ctx.createLinearGradient(0, -W * 0.6, 0, W * 0.6);
+      fb.addColorStop(0, '#7CC4FF');
+      fb.addColorStop(0.5, '#3C8EF0');
+      fb.addColorStop(1, '#2058B8');
+      ctx.fillStyle = fb;
+      this.roundedRectPath(-L, -W * 0.6, L * 1.45, W * 1.2, W * 0.6);
       ctx.fill();
-      // Tail fletching
-      ctx.fillStyle = DART_COLOR;
+      // Rubber tip.
+      const tip = ctx.createRadialGradient(L * 0.5, -W * 0.25, 0, L * 0.55, 0, W);
+      tip.addColorStop(0, '#FFB59E');
+      tip.addColorStop(1, DART_TIP_COLOR);
+      ctx.fillStyle = tip;
       ctx.beginPath();
-      ctx.moveTo(-DART_LENGTH, 0);
-      ctx.lineTo(-DART_LENGTH - DART_WIDTH, -DART_WIDTH);
-      ctx.lineTo(-DART_LENGTH + DART_WIDTH, 0);
-      ctx.lineTo(-DART_LENGTH - DART_WIDTH, DART_WIDTH);
-      ctx.closePath();
+      ctx.arc(L * 0.55, 0, W * 0.8, 0, Math.PI * 2);
       ctx.fill();
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
+      ctx.fillRect(-L * 0.85, -W * 0.38, L * 1.1, W * 0.2);
       ctx.restore();
     }
   }
@@ -910,13 +1261,40 @@ export class Renderer {
     const wob = Math.sin(rotorAngle) * s * 0.012;
     ctx.save();
     ctx.translate(s * 0.05, -s * 0.27 + wob);
-    ctx.globalAlpha = alpha * 0.22;
+    // Blurred blade disc seen nearly edge-on: soft lens with darker rim streaks.
+    const disc = ctx.createRadialGradient(0, 0, 0, 0, 0, rotorSpan);
+    disc.addColorStop(0, 'rgba(70, 80, 100, 0.5)');
+    disc.addColorStop(0.7, 'rgba(70, 80, 100, 0.22)');
+    disc.addColorStop(1, 'rgba(70, 80, 100, 0)');
+    ctx.save();
+    ctx.scale(1, 0.09);
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = disc;
+    ctx.beginPath();
+    ctx.arc(0, 0, rotorSpan, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+    ctx.globalAlpha = alpha * 0.55;
+    ctx.strokeStyle = 'rgba(60, 68, 86, 0.8)';
+    ctx.lineWidth = Math.max(1, s * 0.008);
+    for (const k of [0.55, 0.85]) {
+      ctx.beginPath();
+      ctx.ellipse(0, 0, rotorSpan * k, rotorSpan * k * 0.09, 0, Math.PI * 0.1, Math.PI * 0.9);
+      ctx.stroke();
+    }
+    // One blade momentarily caught by the eye.
+    const bl = Math.cos(rotorAngle);
+    ctx.globalAlpha = alpha * 0.9;
     ctx.fillStyle = HELICOPTER_ROTOR_COLOR;
     ctx.beginPath();
-    ctx.ellipse(0, 0, rotorSpan, s * 0.022, 0, 0, Math.PI * 2);
+    ctx.ellipse(bl * rotorSpan * 0.5, 0, Math.abs(bl) * rotorSpan * 0.5 + s * 0.01, s * 0.012, 0, 0, Math.PI * 2);
     ctx.fill();
+    // Rotor hub.
     ctx.globalAlpha = alpha;
-    ctx.fillRect(-rotorSpan, -s * 0.012, rotorSpan * 2, s * 0.024);
+    ctx.fillStyle = '#4A5163';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, s * 0.04, s * 0.022, 0, 0, Math.PI * 2);
+    ctx.fill();
     ctx.globalAlpha = alpha * 0.7;
     ctx.fillStyle = '#FFFFFF';
     ctx.beginPath();
@@ -955,25 +1333,11 @@ export class Renderer {
     // Invite-to-tap pulse glow when available
     if (available) {
       const pulse = heli.buttonPulse;
-      ctx.save();
-      ctx.globalAlpha = 0.25 + 0.35 * pulse;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r * (1.1 + 0.12 * pulse), 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-      ctx.fill();
-      ctx.restore();
+      this.paintButtonHalo(cx, cy, r, pulse);
     }
 
     // Button disc
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fillStyle = available ? 'rgba(255, 255, 255, 0.9)' : 'rgba(214, 222, 230, 0.75)';
-    ctx.fill();
-    ctx.lineWidth = Math.max(2, r * 0.08);
-    ctx.strokeStyle = available ? HELICOPTER_BODY_COLOR : 'rgba(120, 140, 160, 0.8)';
-    ctx.stroke();
-    ctx.restore();
+    this.paintButtonDisc(cx, cy, r, available, HELICOPTER_BODY_COLOR);
 
     // Helicopter icon inside (dimmed during cooldown)
     this.drawHelicopterShape(cx, cy + r * 0.05, r * 1.4, heli.rotorAngle, available ? 1 : 0.4);
@@ -1004,54 +1368,72 @@ export class Renderer {
       ctx.translate(m.x, m.y);
       ctx.rotate(angle);
 
-      // Exhaust flame trailing behind, flickering with age.
+      // Puffy smoke trail, then a glowing flame.
       const flick = 0.6 + 0.4 * Math.sin(m.age * 40);
-      ctx.fillStyle = MISSILE_FLAME_COLOR;
-      ctx.globalAlpha = 0.85;
+      for (let k = 4; k >= 1; k--) {
+        const px = -L * (0.9 + k * 0.55);
+        const pr = W * (0.35 + k * 0.16);
+        ctx.globalAlpha = 0.45 - k * 0.08;
+        const sg = ctx.createRadialGradient(px, -pr * 0.3, pr * 0.1, px, 0, pr);
+        sg.addColorStop(0, '#FFFFFF');
+        sg.addColorStop(1, 'rgba(220, 228, 240, 0)');
+        ctx.fillStyle = sg;
+        ctx.fillRect(px - pr, -pr, pr * 2, pr * 2);
+      }
+      ctx.globalAlpha = 1;
+      const fl = ctx.createRadialGradient(-L * 0.75, 0, 0, -L * 0.75, 0, L * 0.75 * flick + W * 0.3);
+      fl.addColorStop(0, '#FFF7C2');
+      fl.addColorStop(0.4, MISSILE_FLAME_COLOR);
+      fl.addColorStop(1, 'rgba(255, 120, 40, 0)');
+      ctx.fillStyle = fl;
       ctx.beginPath();
-      ctx.moveTo(-L * 0.7, -W * 0.32);
-      ctx.lineTo(-L * 0.7 - L * 0.7 * flick, 0);
-      ctx.lineTo(-L * 0.7, W * 0.32);
+      ctx.moveTo(-L * 0.7, -W * 0.38);
+      ctx.quadraticCurveTo(-L * 0.9 - L * 0.6 * flick, 0, -L * 0.7, W * 0.38);
       ctx.closePath();
       ctx.fill();
-      ctx.globalAlpha = 1;
 
-      // Body (rounded capsule).
-      ctx.fillStyle = MISSILE_BODY_COLOR;
+      // Fins (behind the body): bright toy blue.
+      ctx.fillStyle = '#3C8EF0';
+      for (const sgn of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(-L * 0.35, sgn * W * 0.45);
+        ctx.quadraticCurveTo(-L * 0.7, sgn * W * 1.15, -L * 0.82, sgn * W * 1.05);
+        ctx.lineTo(-L * 0.7, sgn * W * 0.4);
+        ctx.closePath();
+        ctx.fill();
+      }
+      // Body: a rounded cream capsule with a cylindrical sheen.
+      const body = ctx.createLinearGradient(0, -W / 2, 0, W / 2);
+      body.addColorStop(0, '#FFFFFF');
+      body.addColorStop(0.45, '#F3F0E6');
+      body.addColorStop(1, '#B9B4A6');
+      ctx.fillStyle = body;
       ctx.beginPath();
       ctx.moveTo(-L * 0.7, -W / 2);
-      ctx.lineTo(L * 0.45, -W / 2);
-      ctx.lineTo(L * 0.45, W / 2);
+      ctx.lineTo(L * 0.35, -W / 2);
+      ctx.quadraticCurveTo(L * 1.05, -W * 0.3, L, 0);
+      ctx.quadraticCurveTo(L * 1.05, W * 0.3, L * 0.35, W / 2);
       ctx.lineTo(-L * 0.7, W / 2);
+      ctx.arc(-L * 0.7, 0, W / 2, Math.PI / 2, -Math.PI / 2);
       ctx.closePath();
       ctx.fill();
-      // Rounded tail cap.
-      ctx.beginPath();
-      ctx.arc(-L * 0.7, 0, W / 2, 0, Math.PI * 2);
-      ctx.fill();
-
-      // Nose cone.
+      // Red nose cap + candy stripe.
+      ctx.save();
+      ctx.clip();
       ctx.fillStyle = MISSILE_NOSE_COLOR;
+      ctx.fillRect(L * 0.5, -W, L, W * 2);
+      ctx.fillRect(-L * 0.2, -W, L * 0.18, W * 2);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+      ctx.fillRect(-L * 0.7, -W * 0.38, L * 1.5, W * 0.16);
+      ctx.restore();
+      // Porthole.
+      ctx.fillStyle = '#3C8EF0';
       ctx.beginPath();
-      ctx.moveTo(L * 0.45, -W / 2);
-      ctx.lineTo(L, 0);
-      ctx.lineTo(L * 0.45, W / 2);
-      ctx.closePath();
+      ctx.arc(L * 0.18, 0, W * 0.22, 0, Math.PI * 2);
       ctx.fill();
-
-      // Tail fins.
-      ctx.fillStyle = MISSILE_FIN_COLOR;
+      ctx.fillStyle = 'rgba(255,255,255,0.8)';
       ctx.beginPath();
-      ctx.moveTo(-L * 0.5, -W / 2);
-      ctx.lineTo(-L * 0.75, -W);
-      ctx.lineTo(-L * 0.4, -W / 2);
-      ctx.closePath();
-      ctx.fill();
-      ctx.beginPath();
-      ctx.moveTo(-L * 0.5, W / 2);
-      ctx.lineTo(-L * 0.75, W);
-      ctx.lineTo(-L * 0.4, W / 2);
-      ctx.closePath();
+      ctx.arc(L * 0.15, -W * 0.07, W * 0.07, 0, Math.PI * 2);
       ctx.fill();
 
       ctx.restore();
@@ -1234,25 +1616,11 @@ export class Renderer {
     // Invite-to-tap pulse glow when available.
     if (available) {
       const pulse = plane.buttonPulse;
-      ctx.save();
-      ctx.globalAlpha = 0.25 + 0.35 * pulse;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r * (1.1 + 0.12 * pulse), 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-      ctx.fill();
-      ctx.restore();
+      this.paintButtonHalo(cx, cy, r, pulse);
     }
 
     // Button disc.
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fillStyle = available ? 'rgba(255, 255, 255, 0.9)' : 'rgba(214, 222, 230, 0.75)';
-    ctx.fill();
-    ctx.lineWidth = Math.max(2, r * 0.08);
-    ctx.strokeStyle = available ? PLANE_BODY_COLOR : 'rgba(120, 140, 160, 0.8)';
-    ctx.stroke();
-    ctx.restore();
+    this.paintButtonDisc(cx, cy, r, available, PLANE_BODY_COLOR);
 
     // Plane icon inside (dimmed during cooldown), nose pointing up-right.
     this.drawPlaneShape(cx, cy, r * 1.5, -0.35, plane.propAngle, available ? 1 : 0.4);
@@ -1368,26 +1736,31 @@ export class Renderer {
     hub: string,
   ): void {
     const ctx = this.ctx;
+    // Road wheel: dark roller, recessed steel rim, solid body-coloured hub
+    // with three turning bolts (reads as a wheel, never a fan).
     ctx.fillStyle = roller;
     ctx.beginPath();
     ctx.arc(wx, wy, wr, 0, Math.PI * 2);
     ctx.fill();
-    // Spokes.
-    ctx.strokeStyle = spoke;
-    ctx.lineWidth = Math.max(1.5, wr * 0.18);
-    ctx.lineCap = 'round';
-    for (let k = 0; k < 4; k++) {
-      const a = phase + (k * Math.PI) / 2;
-      ctx.beginPath();
-      ctx.moveTo(wx, wy);
-      ctx.lineTo(wx + Math.cos(a) * wr * 0.8, wy + Math.sin(a) * wr * 0.8);
-      ctx.stroke();
-    }
-    // Hub + glint.
+    ctx.fillStyle = spoke;
+    ctx.beginPath();
+    ctx.arc(wx, wy, wr * 0.72, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = roller;
+    ctx.beginPath();
+    ctx.arc(wx, wy, wr * 0.6, 0, Math.PI * 2);
+    ctx.fill();
     ctx.fillStyle = hub;
     ctx.beginPath();
-    ctx.arc(wx, wy, wr * 0.32, 0, Math.PI * 2);
+    ctx.arc(wx, wy, wr * 0.5, 0, Math.PI * 2);
     ctx.fill();
+    ctx.fillStyle = spoke;
+    for (let k = 0; k < 3; k++) {
+      const a = phase + (k * Math.PI * 2) / 3;
+      ctx.beginPath();
+      ctx.arc(wx + Math.cos(a) * wr * 0.3, wy + Math.sin(a) * wr * 0.3, Math.max(0.8, wr * 0.08), 0, Math.PI * 2);
+      ctx.fill();
+    }
     ctx.fillStyle = 'rgba(255, 255, 255, 0.75)';
     ctx.beginPath();
     ctx.arc(wx - wr * 0.09, wy - wr * 0.09, wr * 0.09, 0, Math.PI * 2);
@@ -1570,25 +1943,11 @@ export class Renderer {
     // Invite-to-tap pulse glow when available.
     if (available) {
       const pulse = dozer.buttonPulse;
-      ctx.save();
-      ctx.globalAlpha = 0.25 + 0.35 * pulse;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r * (1.1 + 0.12 * pulse), 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-      ctx.fill();
-      ctx.restore();
+      this.paintButtonHalo(cx, cy, r, pulse);
     }
 
     // Button disc.
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fillStyle = available ? 'rgba(255, 255, 255, 0.9)' : 'rgba(214, 222, 230, 0.75)';
-    ctx.fill();
-    ctx.lineWidth = Math.max(2, r * 0.08);
-    ctx.strokeStyle = available ? BULLDOZER_BODY_DARK : 'rgba(120, 140, 160, 0.8)';
-    ctx.stroke();
-    ctx.restore();
+    this.paintButtonDisc(cx, cy, r, available, BULLDOZER_BODY_DARK);
 
     // Bulldozer icon inside (dimmed during cooldown), level and facing right.
     this.drawBulldozerShape(cx, cy + r * 0.08, r * 1.55, 0, dozer.trackPhase, available ? 1 : 0.4, false);
@@ -1740,12 +2099,39 @@ export class Renderer {
     ctx.save();
     ctx.globalAlpha = alpha;
 
+    // Steel chassis beam the axles hang from.
+    const beam = ctx.createLinearGradient(0, surfaceY + 0.1 * s, 0, surfaceY + 0.2 * s);
+    beam.addColorStop(0, '#5A5F6E');
+    beam.addColorStop(1, '#2C303B');
+    ctx.fillStyle = beam;
+    this.roundedRectPath(centerX - half * 0.8, surfaceY + 0.1 * s, half * 1.6, 0.09 * s, 0.02 * s);
+    ctx.fill();
+
     // Wheels under the bed (aligned to the same floor as the tractor).
     this.drawTractorWheel(centerX - half * 0.45, surfaceY + 0.30 * s, 0.16 * s, wheelPhase);
     this.drawTractorWheel(centerX + half * 0.45, surfaceY + 0.30 * s, 0.16 * s, wheelPhase);
 
-    // Deck (the platform balloons rest on).
-    ctx.fillStyle = TRACTOR_TRAILER_COLOR;
+    // Mudguards arching over each wheel.
+    for (const wx of [centerX - half * 0.45, centerX + half * 0.45]) {
+      ctx.beginPath();
+      ctx.arc(wx, surfaceY + 0.30 * s, 0.205 * s, Math.PI * 1.08, Math.PI * 1.92);
+      ctx.lineWidth = Math.max(2, 0.045 * s);
+      ctx.strokeStyle = TRACTOR_TRAILER_DARK;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(wx, surfaceY + 0.30 * s, 0.205 * s, Math.PI * 1.45, Math.PI * 1.85);
+      ctx.lineWidth = Math.max(1, 0.012 * s);
+      ctx.strokeStyle = this.withAlpha('#FFFFFF', 0.45);
+      ctx.stroke();
+    }
+
+    // Deck (the platform balloons rest on) — painted wood with a lit top face.
+    const deck = ctx.createLinearGradient(0, surfaceY, 0, surfaceY + 0.12 * s);
+    deck.addColorStop(0, this.shadeColor(TRACTOR_TRAILER_COLOR, 0.12));
+    deck.addColorStop(0.55, TRACTOR_TRAILER_COLOR);
+    deck.addColorStop(1, this.shadeColor(TRACTOR_TRAILER_COLOR, -0.18));
+    ctx.fillStyle = deck;
     this.roundedRectPath(centerX - half, surfaceY, half * 2, 0.12 * s, 0.03 * s);
     ctx.fill();
     // Top-edge sheen and underside shading for a little depth.
@@ -1765,6 +2151,14 @@ export class Renderer {
       ctx.moveTo(px, surfaceY + 0.012 * s);
       ctx.lineTo(px, surfaceY + 0.105 * s);
       ctx.stroke();
+    }
+    // Bolt heads along the side rail.
+    ctx.fillStyle = this.shadeColor(TRACTOR_TRAILER_COLOR, 0.45);
+    for (let i = 0; i < planks; i++) {
+      const bx = centerX - half + (half * 2 * (i + 0.5)) / planks;
+      ctx.beginPath();
+      ctx.arc(bx, surfaceY + 0.092 * s, Math.max(1, 0.011 * s), 0, Math.PI * 2);
+      ctx.fill();
     }
 
     // Low end boards (stake posts) that cradle the cargo, each with a cap.
@@ -1806,25 +2200,11 @@ export class Renderer {
     // Invite-to-tap pulse glow when available.
     if (available) {
       const pulse = tractor.buttonPulse;
-      ctx.save();
-      ctx.globalAlpha = 0.25 + 0.35 * pulse;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r * (1.1 + 0.12 * pulse), 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-      ctx.fill();
-      ctx.restore();
+      this.paintButtonHalo(cx, cy, r, pulse);
     }
 
     // Button disc.
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fillStyle = available ? 'rgba(255, 255, 255, 0.9)' : 'rgba(214, 222, 230, 0.75)';
-    ctx.fill();
-    ctx.lineWidth = Math.max(2, r * 0.08);
-    ctx.strokeStyle = available ? TRACTOR_BODY_DARK : 'rgba(120, 140, 160, 0.8)';
-    ctx.stroke();
-    ctx.restore();
+    this.paintButtonDisc(cx, cy, r, available, TRACTOR_BODY_DARK);
 
     // Tractor icon inside (dimmed during cooldown), level and facing right.
     this.drawTractorBody(cx - r * 0.12, cy + r * 0.1, r * 1.5, tractor.wheelPhase, available ? 1 : 0.4);
@@ -1877,18 +2257,40 @@ export class Renderer {
     ctx.lineWidth = 2;
     ctx.lineCap = 'round';
     ctx.globalAlpha = alpha * 0.65;
-    for (let i = 0; i < RAIN_DROP_COUNT; i++) {
+    for (let i = 0; i < RAIN_DROP_COUNT * 2; i++) {
       const dx = cx - half + this.hash01(i) * half * 2;
       // Each streak loops down the band at a steady rate, offset per-drop so they
       // never fall in lockstep. The +DROP_LENGTH padding lets a drop slide fully
       // off the bottom before re-entering at the top.
       const cycle = span + RAIN_DROP_LENGTH;
-      const phase = (rain.animTime * RAIN_DROP_SPEED + this.hash01(i + 101) * cycle) % cycle;
+      const speed = RAIN_DROP_SPEED * (0.85 + 0.3 * this.hash01(i + 53));
+      const phase = (rain.animTime * speed + this.hash01(i + 101) * cycle) % cycle;
+      const len = RAIN_DROP_LENGTH * (0.9 + 0.8 * this.hash01(i + 7));
       const dy = top - RAIN_DROP_LENGTH + phase;
+      ctx.globalAlpha = alpha * (0.5 + 0.4 * this.hash01(i + 31));
+      ctx.lineWidth = 2.6 + this.hash01(i + 17) * 1;
       ctx.beginPath();
       ctx.moveTo(dx, dy);
-      ctx.lineTo(dx - RAIN_DROP_LENGTH * 0.16, dy + RAIN_DROP_LENGTH);
+      ctx.lineTo(dx - len * 0.16, dy + len);
       ctx.stroke();
+      // Bright glint on each streak so drops read as water, not ink.
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.moveTo(dx + 0.6, dy + len * 0.1);
+      ctx.lineTo(dx + 0.6 - len * 0.08, dy + len * 0.55);
+      ctx.stroke();
+      ctx.restore();
+      // Splash ring where the drop lands at the bottom of the column.
+      const landing = (phase - span) / RAIN_DROP_LENGTH; // 0..1 while sliding off
+      if (landing > 0) {
+        const sr = 3 + landing * 7;
+        ctx.globalAlpha = alpha * 0.5 * (1 - landing);
+        ctx.beginPath();
+        ctx.ellipse(dx - len * 0.16, bottom - 3, sr, sr * 0.35, 0, 0, Math.PI * 2);
+        ctx.stroke();
+      }
     }
     ctx.restore();
   }
@@ -1900,12 +2302,16 @@ export class Renderer {
     const ctx = this.ctx;
     // Lobes as fractions of width — a lumpy top over a flatter base.
     const lobes = [
-      { dx: -0.34, dy: 0.06, r: 0.22 },
-      { dx: -0.13, dy: -0.10, r: 0.27 },
-      { dx: 0.12, dy: -0.13, r: 0.26 },
-      { dx: 0.34, dy: 0.02, r: 0.23 },
-      { dx: 0.04, dy: 0.14, r: 0.27 },
-      { dx: -0.20, dy: 0.16, r: 0.22 },
+      { dx: -0.36, dy: 0.08, r: 0.19 },
+      { dx: -0.22, dy: -0.06, r: 0.2 },
+      { dx: -0.06, dy: -0.17, r: 0.22 },
+      { dx: 0.13, dy: -0.15, r: 0.2 },
+      { dx: 0.27, dy: -0.04, r: 0.17 },
+      { dx: 0.37, dy: 0.07, r: 0.16 },
+      { dx: 0.18, dy: 0.13, r: 0.22 },
+      { dx: -0.04, dy: 0.15, r: 0.24 },
+      { dx: -0.24, dy: 0.15, r: 0.2 },
+      { dx: 0.02, dy: -0.02, r: 0.26 },
     ];
 
     ctx.save();
@@ -1916,12 +2322,15 @@ export class Renderer {
       path.addPath(this.circlePath(l.dx * w, l.dy * w, l.r * w));
     }
 
-    // Soft drop shadow under the cloud for a touch of depth.
+    // Feathered vapour edge (like the backdrop clouds), then a soft shadow.
     ctx.save();
-    ctx.shadowColor = 'rgba(60, 80, 100, 0.28)';
-    ctx.shadowBlur = w * 0.06;
-    ctx.shadowOffsetY = w * 0.04;
-    ctx.fillStyle = RAIN_CLOUD_COLOR;
+    ctx.shadowColor = 'rgba(214, 222, 238, 0.95)';
+    ctx.shadowBlur = w * 0.09;
+    ctx.fillStyle = '#C9D1E2';
+    ctx.fill(path);
+    ctx.shadowColor = 'rgba(60, 80, 120, 0.22)';
+    ctx.shadowBlur = w * 0.08;
+    ctx.shadowOffsetY = w * 0.05;
     ctx.fill(path);
     ctx.restore();
 
@@ -1929,11 +2338,43 @@ export class Renderer {
     // lobe) keeps a smooth puffy silhouette — stroking would draw every lobe's
     // full circle, including the arcs buried inside the cloud, reading as rings.
     const grad = ctx.createLinearGradient(0, -w * 0.34, 0, w * 0.34);
-    grad.addColorStop(0, RAIN_CLOUD_LIGHT);
-    grad.addColorStop(0.55, RAIN_CLOUD_COLOR);
-    grad.addColorStop(1, this.shadeColor(RAIN_CLOUD_COLOR, -0.16));
+    grad.addColorStop(0, '#F2F5FB');
+    grad.addColorStop(0.35, '#D6DCEA');
+    grad.addColorStop(0.72, '#A4AFCB');
+    grad.addColorStop(1, '#7C88AA');
     ctx.fillStyle = grad;
     ctx.fill(path);
+
+    // Volumetric billows: self-shadow under each lobe, sun-lit caps on top-right.
+    ctx.save();
+    ctx.clip(path);
+    for (const l of lobes) {
+      const lx = l.dx * w;
+      const ly = l.dy * w;
+      const lr = l.r * w;
+      const sh = ctx.createRadialGradient(lx - lr * 0.3, ly + lr * 0.55, 0, lx - lr * 0.3, ly + lr * 0.55, lr * 1.1);
+      sh.addColorStop(0, 'rgba(110, 112, 160, 0.14)');
+      sh.addColorStop(1, 'rgba(70, 82, 108, 0)');
+      ctx.fillStyle = sh;
+      ctx.fillRect(lx - lr * 1.5, ly - lr * 0.6, lr * 2.6, lr * 2.4);
+      const hi = ctx.createRadialGradient(lx + lr * 0.3, ly - lr * 0.45, 0, lx + lr * 0.3, ly - lr * 0.45, lr * 0.8);
+      hi.addColorStop(0, 'rgba(255, 255, 255, 0.4)');
+      hi.addColorStop(1, 'rgba(255, 255, 255, 0)');
+      ctx.fillStyle = hi;
+      ctx.fillRect(lx - lr, ly - lr * 1.3, lr * 2.4, lr * 1.8);
+    }
+    // Warm sunlit rim from the upper right, dark rain-laden belly below.
+    const rim = ctx.createLinearGradient(w * 0.5, -w * 0.4, -w * 0.2, w * 0.2);
+    rim.addColorStop(0, 'rgba(255, 238, 200, 0.35)');
+    rim.addColorStop(0.4, 'rgba(255, 238, 200, 0)');
+    ctx.fillStyle = rim;
+    ctx.fillRect(-w, -w, w * 2, w * 2);
+    const belly = ctx.createLinearGradient(0, w * 0.1, 0, w * 0.42);
+    belly.addColorStop(0, 'rgba(60, 70, 96, 0)');
+    belly.addColorStop(1, 'rgba(70, 78, 128, 0.42)');
+    ctx.fillStyle = belly;
+    ctx.fillRect(-w, w * 0.1, w * 2, w);
+    ctx.restore();
 
     ctx.restore();
   }
@@ -1962,25 +2403,11 @@ export class Renderer {
     // Invite-to-tap pulse glow when available.
     if (available) {
       const pulse = rain.buttonPulse;
-      ctx.save();
-      ctx.globalAlpha = 0.25 + 0.35 * pulse;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r * (1.1 + 0.12 * pulse), 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-      ctx.fill();
-      ctx.restore();
+      this.paintButtonHalo(cx, cy, r, pulse);
     }
 
     // Button disc.
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fillStyle = available ? 'rgba(255, 255, 255, 0.9)' : 'rgba(214, 222, 230, 0.75)';
-    ctx.fill();
-    ctx.lineWidth = Math.max(2, r * 0.08);
-    ctx.strokeStyle = available ? RAIN_CLOUD_DARK : 'rgba(120, 140, 160, 0.8)';
-    ctx.stroke();
-    ctx.restore();
+    this.paintButtonDisc(cx, cy, r, available, RAIN_CLOUD_DARK);
 
     // Cloud icon + a few drops inside (dimmed during cooldown).
     ctx.save();
@@ -2186,6 +2613,88 @@ export class Renderer {
     ctx.fillStyle = EXCAVATOR_ARM_COLOR;
     this.armQuadPath(x1, y1, x2, y2, w1, w2);
     ctx.fill();
+    this.shadeArmPlate(x1, y1, x2, y2, w1, w2, EXCAVATOR_ARM_DARK);
+    const len = Math.hypot(x2 - x1, y2 - y1) || 1;
+    const nx = -(y2 - y1) / len;
+    const ny = (x2 - x1) / len;
+    const sgn = ny > 0 ? -1 : 1; // the normal that points up-screen
+    const half = Math.max(w1, w2) / 2;
+    // Hydraulic ram riding the upper flank: body-coloured barrel + chrome rod.
+    const off = half * 1.05 * sgn;
+    const ax = x1 + nx * off + (x2 - x1) * 0.08;
+    const ay = y1 + ny * off + (y2 - y1) * 0.08;
+    const bx = x1 + nx * off + (x2 - x1) * 0.72;
+    const by = y1 + ny * off + (y2 - y1) * 0.72;
+    const cxm = ax + (bx - ax) * 0.55;
+    const cym = ay + (by - ay) * 0.55;
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#D9DEE6';
+    ctx.lineWidth = Math.max(1.5, half * 0.28);
+    ctx.beginPath();
+    ctx.moveTo(cxm, cym);
+    ctx.lineTo(bx, by);
+    ctx.stroke();
+    ctx.strokeStyle = EXCAVATOR_ARM_DARK;
+    ctx.lineWidth = Math.max(2.5, half * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(ax, ay);
+    ctx.lineTo(cxm, cym);
+    ctx.stroke();
+  }
+
+  /**
+   * Fabricated-steel look for an arm plate: cross-lit flanks, a bright top
+   * chamfer, a shaded underside band, a recessed centre seam and end bolts.
+   */
+  private shadeArmPlate(x1: number, y1: number, x2: number, y2: number, w1: number, w2: number, dark: string): void {
+    const ctx = this.ctx;
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const len = Math.hypot(dx, dy) || 1;
+    let nx = -dy / len;
+    let ny = dx / len;
+    if (ny > 0) { nx = -nx; ny = -ny; } // (nx, ny) now points up-screen
+    const half = Math.max(w1, w2) / 2;
+    const mx = (x1 + x2) / 2;
+    const my = (y1 + y2) / 2;
+    ctx.save();
+    this.armQuadPath(x1, y1, x2, y2, w1, w2);
+    ctx.clip();
+    const lit = ctx.createLinearGradient(mx + nx * half, my + ny * half, mx - nx * half, my - ny * half);
+    lit.addColorStop(0, 'rgba(255, 250, 230, 0.55)');
+    lit.addColorStop(0.4, 'rgba(255, 255, 255, 0.05)');
+    lit.addColorStop(0.6, 'rgba(0, 0, 0, 0)');
+    lit.addColorStop(1, 'rgba(30, 15, 0, 0.4)');
+    ctx.fillStyle = lit;
+    ctx.fillRect(Math.min(x1, x2) - half * 2, Math.min(y1, y2) - half * 2, Math.abs(dx) + half * 4, Math.abs(dy) + half * 4);
+    const band = (k: number, width: number, style: string) => {
+      ctx.strokeStyle = style;
+      ctx.lineWidth = width;
+      ctx.beginPath();
+      ctx.moveTo(x1 + nx * half * k - dx * 0.1, y1 + ny * half * k - dy * 0.1);
+      ctx.lineTo(x2 + nx * half * k + dx * 0.1, y2 + ny * half * k + dy * 0.1);
+      ctx.stroke();
+    };
+    band(0.85, Math.max(1.5, half * 0.22), 'rgba(255, 252, 238, 0.75)');
+    band(-0.85, Math.max(1.5, half * 0.3), this.withAlpha(dark, 0.45));
+    band(0, Math.max(1, half * 0.1), this.withAlpha(dark, 0.5));
+    ctx.restore();
+    // Bolt heads near each end.
+    for (const u of [0.18, 0.82]) {
+      for (const k of [0.45, -0.45]) {
+        const bx = x1 + dx * u + nx * half * k;
+        const by = y1 + dy * u + ny * half * k;
+        const br = Math.max(1, half * 0.11);
+        ctx.fillStyle = this.withAlpha(dark, 0.7);
+        ctx.beginPath();
+        ctx.arc(bx + br * 0.3, by + br * 0.3, br, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = 'rgba(255, 250, 235, 0.85)';
+        ctx.beginPath();
+        ctx.arc(bx, by, br * 0.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
   }
 
   private armQuadPath(x1: number, y1: number, x2: number, y2: number, w1: number, w2: number): void {
@@ -2209,9 +2718,19 @@ export class Renderer {
     ctx.beginPath();
     ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = EXCAVATOR_ARM_COLOR;
+    this.paintPivotPin(x, y, r * 0.55);
+  }
+
+  /** Steel pivot pin: radial chrome face with a specular dot. */
+  private paintPivotPin(x: number, y: number, r: number): void {
+    const ctx = this.ctx;
+    const pin = ctx.createRadialGradient(x - r * 0.35, y - r * 0.35, r * 0.1, x, y, r);
+    pin.addColorStop(0, '#FFFFFF');
+    pin.addColorStop(0.45, '#C7CDD6');
+    pin.addColorStop(1, '#6B7383');
+    ctx.fillStyle = pin;
     ctx.beginPath();
-    ctx.arc(x, y, r * 0.5, 0, Math.PI * 2);
+    ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fill();
   }
 
@@ -2247,18 +2766,56 @@ export class Renderer {
     ctx.closePath();
     ctx.fill();
 
-    // Hinge plate at the top where the stick attaches.
+    // Worn inner face visible through the mouth, and a bright wear edge on
+    // the outer shell.
+    ctx.fillStyle = this.withAlpha('#20242E', 0.55);
+    ctx.beginPath();
+    ctx.moveTo(w * 0.42, -h * 0.02);
+    ctx.quadraticCurveTo(w * 0.5, h * 0.4, w * 0.12, h * 0.55);
+    ctx.lineTo(w * 0.05, h * 0.55);
+    ctx.quadraticCurveTo(w * 0.32, h * 0.32, w * 0.24, -h * 0.02);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+    ctx.lineWidth = Math.max(1, s * 0.012);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-w * 0.44, h * 0.05);
+    ctx.quadraticCurveTo(-w * 0.52, h * 0.4, -w * 0.2, h * 0.55);
+    ctx.stroke();
+
+    // Hinge plate at the top where the stick attaches, with bolts.
     ctx.fillStyle = EXCAVATOR_BUCKET_DARK;
     this.roundedRectPath(-w * 0.5, -h * 0.26, w, h * 0.2, h * 0.05);
     ctx.fill();
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+    this.roundedRectPath(-w * 0.46, -h * 0.25, w * 0.92, h * 0.05, h * 0.025);
+    ctx.fill();
+    for (const k of [-0.32, 0, 0.32]) {
+      ctx.fillStyle = '#D3D8E0';
+      ctx.beginPath();
+      ctx.arc(w * k, -h * 0.16, h * 0.035, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = this.withAlpha('#20242E', 0.5);
+      ctx.beginPath();
+      ctx.arc(w * k + h * 0.01, -h * 0.15, h * 0.02, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
-    // Teeth along the bottom lip.
-    ctx.fillStyle = EXCAVATOR_BUCKET_DARK;
+    // Steel-capped teeth along the bottom lip.
     for (let i = -1; i <= 1; i++) {
       const tx = i * w * 0.27;
+      ctx.fillStyle = EXCAVATOR_BUCKET_DARK;
       ctx.beginPath();
       ctx.moveTo(tx - w * 0.07, h * 0.6);
       ctx.lineTo(tx + w * 0.07, h * 0.6);
+      ctx.lineTo(tx, h * 0.6 + h * 0.16);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#E4E8EE';
+      ctx.beginPath();
+      ctx.moveTo(tx - w * 0.035, h * 0.68);
+      ctx.lineTo(tx + w * 0.01, h * 0.68);
       ctx.lineTo(tx, h * 0.6 + h * 0.16);
       ctx.closePath();
       ctx.fill();
@@ -2278,25 +2835,11 @@ export class Renderer {
     // Invite-to-tap pulse glow when available.
     if (available) {
       const pulse = ex.buttonPulse;
-      ctx.save();
-      ctx.globalAlpha = 0.25 + 0.35 * pulse;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r * (1.1 + 0.12 * pulse), 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-      ctx.fill();
-      ctx.restore();
+      this.paintButtonHalo(cx, cy, r, pulse);
     }
 
     // Button disc.
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fillStyle = available ? 'rgba(255, 255, 255, 0.9)' : 'rgba(214, 222, 230, 0.75)';
-    ctx.fill();
-    ctx.lineWidth = Math.max(2, r * 0.08);
-    ctx.strokeStyle = available ? EXCAVATOR_BODY_DARK : 'rgba(120, 140, 160, 0.8)';
-    ctx.stroke();
-    ctx.restore();
+    this.paintButtonDisc(cx, cy, r, available, EXCAVATOR_BODY_DARK);
 
     // Excavator icon inside (dimmed during cooldown): the rig with its arm raised in
     // a compact, parked pose that fits the disc.
@@ -2333,16 +2876,29 @@ export class Renderer {
   // The fire truck is drawn straight in world space: the wheeled body sits around
   // (truck.x, truck.y) and the roof monitor swivels to truck.aimAngle. The jet is
   // drawn first so the body and monitor read over its base.
-  drawFiretruck(truck: FiretruckManager): void {
+  // `withSpray` false lets the caller draw the water jet separately (outside the
+  // shadow-casting actor layer, so the translucent spray never casts a dark column).
+  drawFiretruck(truck: FiretruckManager, withSpray: boolean = true): void {
     const alpha = truck.alpha;
     if (alpha <= 0) return;
     const ctx = this.ctx;
     ctx.save();
     ctx.globalAlpha = alpha;
-    if (truck.isSpraying) {
+    if (withSpray && truck.isSpraying) {
       this.drawFiretruckSpray(truck, alpha);
     }
     this.drawFiretruckRig(truck.x, truck.y, truck.size, truck.wheelPhase, truck.aimAngle);
+    ctx.restore();
+  }
+
+  /** Just the water jet, for drawing after the actor layer is composited. */
+  drawFiretruckWater(truck: FiretruckManager): void {
+    const alpha = truck.alpha;
+    if (alpha <= 0 || !truck.isSpraying) return;
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    this.drawFiretruckSpray(truck, alpha);
     ctx.restore();
   }
 
@@ -2454,14 +3010,64 @@ export class Renderer {
     ctx.arc(0.448 * s, -0.01 * s, 0.011 * s, 0, Math.PI * 2);
     ctx.fill();
 
-    // Amber roof beacon on the cab with a highlight.
-    ctx.fillStyle = FIRETRUCK_BEACON_COLOR;
-    ctx.beginPath();
-    ctx.arc(0.30 * s, -0.12 * s, 0.045 * s, Math.PI, Math.PI * 2);
+    // Red/blue light bar on the cab roof, alternating glow.
+    const blink = Math.sin(wheelPhase * 3 + performance.now() / 160) > 0;
+    ctx.fillStyle = '#3A3F52';
+    this.roundedRectPath(0.2 * s, -0.15 * s, 0.22 * s, 0.035 * s, 0.012 * s);
     ctx.fill();
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
+    for (const [lx, col, on] of [[0.25, '#FF3B3B', blink], [0.37, '#3B8BFF', !blink]] as const) {
+      if (on) {
+        const gl = ctx.createRadialGradient(lx * s, -0.17 * s, 0, lx * s, -0.17 * s, 0.09 * s);
+        gl.addColorStop(0, this.withAlpha(col, 0.35));
+        gl.addColorStop(1, this.withAlpha(col, 0));
+        ctx.fillStyle = gl;
+        ctx.fillRect(lx * s - 0.13 * s, -0.3 * s, 0.26 * s, 0.26 * s);
+      }
+      ctx.fillStyle = on ? this.shadeColor(col, 0.35) : this.shadeColor(col, -0.35);
+      this.roundedRectPath(lx * s - 0.045 * s, -0.19 * s, 0.09 * s, 0.05 * s, 0.022 * s);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
+      this.roundedRectPath(lx * s - 0.03 * s, -0.183 * s, 0.035 * s, 0.012 * s, 0.006 * s);
+      ctx.fill();
+    }
+
+    // Silver ladder racked along the body roof.
+    ctx.strokeStyle = '#C9D0DA';
+    ctx.lineWidth = Math.max(1.2, s * 0.014);
+    ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.arc(0.288 * s, -0.13 * s, 0.014 * s, 0, Math.PI * 2);
+    ctx.moveTo(-0.49 * s, -0.085 * s);
+    ctx.lineTo(-0.04 * s, -0.085 * s);
+    ctx.moveTo(-0.49 * s, -0.125 * s);
+    ctx.lineTo(-0.04 * s, -0.125 * s);
+    for (let r = 0; r < 8; r++) {
+      const rx = -0.47 * s + r * 0.058 * s;
+      ctx.moveTo(rx, -0.085 * s);
+      ctx.lineTo(rx, -0.125 * s);
+    }
+    ctx.stroke();
+    ctx.fillStyle = '#7E8796';
+    for (const lx of [-0.42, -0.12]) {
+      this.roundedRectPath(lx * s, -0.085 * s, 0.03 * s, 0.03 * s, 0.006 * s);
+      ctx.fill();
+    }
+
+    // Hose reel on the middle bay door.
+    const hx = -0.17 * s, hy = 0.075 * s, hr = 0.06 * s;
+    ctx.fillStyle = '#2F3442';
+    ctx.beginPath();
+    ctx.arc(hx, hy, hr, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#F2C14E';
+    ctx.lineWidth = Math.max(1, s * 0.012);
+    for (let k = 0; k < 3; k++) {
+      ctx.beginPath();
+      ctx.arc(hx, hy, hr * (0.45 + k * 0.17), 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#C9D0DA';
+    ctx.beginPath();
+    ctx.arc(hx, hy, hr * 0.22, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.restore();
@@ -2483,9 +3089,13 @@ export class Renderer {
     ctx.fillStyle = FIRETRUCK_MONITOR_COLOR;
     this.roundedRectPath(0.0, -0.032 * s, barrel, 0.064 * s, 0.02 * s);
     ctx.fill();
-    // Flared nozzle tip.
-    ctx.fillStyle = FIRETRUCK_MONITOR_DARK;
-    this.roundedRectPath(barrel - 0.01 * s, -0.05 * s, 0.04 * s, 0.10 * s, 0.015 * s);
+    // Flared brass nozzle tip.
+    const brass = ctx.createLinearGradient(0, -0.05 * s, 0, 0.05 * s);
+    brass.addColorStop(0, '#FFE69A');
+    brass.addColorStop(0.45, '#E2A93B');
+    brass.addColorStop(1, '#9A6A1C');
+    ctx.fillStyle = brass;
+    this.roundedRectPath(barrel - 0.01 * s, -0.05 * s, 0.05 * s, 0.10 * s, 0.018 * s);
     ctx.fill();
     ctx.restore();
 
@@ -2511,19 +3121,90 @@ export class Renderer {
     const range = truck.sprayRange;
     const half = truck.sprayHalfAngle;
 
-    // Soft misty cone, denser near the nozzle.
+    // Soft mist that blooms wider as the jet breaks up (no hard wedge edges).
     ctx.save();
-    const grad = ctx.createRadialGradient(nx, ny, 0, nx, ny, range);
-    grad.addColorStop(0, FIRETRUCK_WATER_LIGHT);
-    grad.addColorStop(0.5, FIRETRUCK_WATER_COLOR);
-    grad.addColorStop(1, 'rgba(95, 176, 230, 0)');
-    ctx.globalAlpha = alpha * 0.32;
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.moveTo(nx, ny);
-    ctx.arc(nx, ny, range, a - half, a + half);
-    ctx.closePath();
-    ctx.fill();
+    const steps = 7;
+    for (let k = 1; k <= steps; k++) {
+      const u = k / steps;
+      const d = range * u;
+      const wob = Math.sin(truck.animTime * 6 + k * 1.7) * half * 0.25;
+      const mx = nx + Math.cos(a + wob) * d;
+      const my = ny + Math.sin(a + wob) * d;
+      const mr = Math.max(4, d * Math.tan(half) * 1.1);
+      const mg = ctx.createRadialGradient(mx, my, 0, mx, my, mr);
+      mg.addColorStop(0, this.withAlpha(FIRETRUCK_WATER_LIGHT, 0.5));
+      mg.addColorStop(1, this.withAlpha(FIRETRUCK_WATER_LIGHT, 0));
+      ctx.globalAlpha = alpha * 0.4 * (1 - u * 0.7);
+      ctx.fillStyle = mg;
+      ctx.fillRect(mx - mr, my - mr, mr * 2, mr * 2);
+    }
+    ctx.restore();
+
+    // Solid water stream: a thick tapered jet with a bright core.
+    ctx.save();
+    const jetLen = range * 0.55;
+    const ca0 = Math.cos(a);
+    const sa0 = Math.sin(a);
+    const wob = Math.sin(truck.animTime * 9) * 0.04;
+    const ex = nx + Math.cos(a + wob) * jetLen;
+    const ey = ny + Math.sin(a + wob) * jetLen;
+    const midx = nx + ca0 * jetLen * 0.5 - sa0 * jetLen * 0.03;
+    const midy = ny + sa0 * jetLen * 0.5 + ca0 * jetLen * 0.03;
+    // Tapered ribbon that swells as the jet spreads, with a wobbling edge.
+    const sz = truck.size;
+    const ribbon = (w0: number, w1: number, col: string, fadeAt: number) => {
+      const N = 14;
+      const left: [number, number][] = [];
+      const right: [number, number][] = [];
+      for (let k = 0; k <= N; k++) {
+        const u = k / N;
+        // Point on the quadratic centre line and its normal.
+        const px = (1 - u) * (1 - u) * nx + 2 * (1 - u) * u * midx + u * u * ex;
+        const py = (1 - u) * (1 - u) * ny + 2 * (1 - u) * u * midy + u * u * ey;
+        const tx = 2 * (1 - u) * (midx - nx) + 2 * u * (ex - midx);
+        const ty = 2 * (1 - u) * (midy - ny) + 2 * u * (ey - midy);
+        const tl = Math.hypot(tx, ty) || 1;
+        const nxn = -ty / tl;
+        const nyn = tx / tl;
+        const wv = 1 + 0.18 * Math.sin(truck.animTime * 14 - u * 9) * u;
+        const hw = (w0 + (w1 - w0) * u) * 0.5 * wv;
+        left.push([px + nxn * hw, py + nyn * hw]);
+        right.push([px - nxn * hw, py - nyn * hw]);
+      }
+      const grad = ctx.createLinearGradient(nx, ny, ex, ey);
+      grad.addColorStop(0, col);
+      grad.addColorStop(fadeAt, col);
+      grad.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(left[0][0], left[0][1]);
+      for (const [x, y] of left) ctx.lineTo(x, y);
+      for (let k = right.length - 1; k >= 0; k--) ctx.lineTo(right[k][0], right[k][1]);
+      ctx.closePath();
+      ctx.fill();
+    };
+    ctx.globalAlpha = alpha;
+    ribbon(sz * 0.07, sz * 0.2, 'rgba(70, 160, 240, 0.55)', 0.55);
+    ribbon(sz * 0.05, sz * 0.13, 'rgba(150, 215, 255, 0.85)', 0.5);
+    ribbon(sz * 0.018, sz * 0.04, 'rgba(255, 255, 255, 0.95)', 0.4);
+    // Fat droplets breaking off the jet's head.
+    for (let i = 0; i < 9; i++) {
+      const t = (truck.animTime * 1.6 + this.hash01(i + 7)) % 1;
+      const spread = (this.hash01(i + 31) * 2 - 1) * 0.35;
+      const d = jetLen * (0.75 + t * 0.7);
+      const dx = nx + Math.cos(a + spread * t) * d;
+      const dy = ny + Math.sin(a + spread * t) * d + t * t * sz * 0.25;
+      const dr = sz * (0.018 + this.hash01(i + 55) * 0.02) * (1 - t * 0.5);
+      ctx.globalAlpha = alpha * (1 - t);
+      ctx.fillStyle = 'rgba(120, 200, 255, 0.9)';
+      ctx.beginPath();
+      ctx.arc(dx, dy, dr, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.arc(dx - dr * 0.3, dy - dr * 0.3, dr * 0.35, 0, Math.PI * 2);
+      ctx.fill();
+    }
     ctx.restore();
 
     // Droplet streaks fanning out within the cone.
@@ -2543,8 +3224,8 @@ export class Renderer {
       const tail = Math.max(0, d - FIRETRUCK_SPRAY_DROP_LENGTH);
       // Streaks thin and fade as they fly out, reading as the jet breaking into mist.
       const fade = 1 - d / cycle;
-      ctx.globalAlpha = alpha * (0.25 + 0.6 * fade);
-      ctx.lineWidth = Math.max(1, 3 * fade);
+      ctx.globalAlpha = alpha * (0.35 + 0.6 * fade);
+      ctx.lineWidth = Math.max(1.5, 4.5 * fade);
       ctx.beginPath();
       ctx.moveTo(nx + ca * head, ny + sa * head);
       ctx.lineTo(nx + ca * tail, ny + sa * tail);
@@ -2564,25 +3245,11 @@ export class Renderer {
     // Invite-to-tap pulse glow when available.
     if (available) {
       const pulse = truck.buttonPulse;
-      ctx.save();
-      ctx.globalAlpha = 0.25 + 0.35 * pulse;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r * (1.1 + 0.12 * pulse), 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-      ctx.fill();
-      ctx.restore();
+      this.paintButtonHalo(cx, cy, r, pulse);
     }
 
     // Button disc.
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fillStyle = available ? 'rgba(255, 255, 255, 0.9)' : 'rgba(214, 222, 230, 0.75)';
-    ctx.fill();
-    ctx.lineWidth = Math.max(2, r * 0.08);
-    ctx.strokeStyle = available ? FIRETRUCK_BODY_DARK : 'rgba(120, 140, 160, 0.8)';
-    ctx.stroke();
-    ctx.restore();
+    this.paintButtonDisc(cx, cy, r, available, FIRETRUCK_BODY_DARK);
 
     // Fire-truck icon inside (dimmed during cooldown), level and facing right with the
     // monitor pointing up, plus a couple of water droplets above the nozzle.
@@ -2793,13 +3460,13 @@ export class Renderer {
     ctx.arc(0.312 * s, 0.01 * s, 0.011 * s, 0, Math.PI * 2);
     ctx.fill();
     
-    // Headlight beam (translucent cone)
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.15)';
+    // Headlight glow: a soft radial bloom fading out ahead of the lamp.
+    const beam = ctx.createRadialGradient(0.32 * s, 0.02 * s, 0, 0.32 * s, 0.02 * s, 0.22 * s);
+    beam.addColorStop(0, 'rgba(255, 250, 220, 0.45)');
+    beam.addColorStop(1, 'rgba(255, 250, 220, 0)');
+    ctx.fillStyle = beam;
     ctx.beginPath();
-    ctx.moveTo(0.35 * s, 0.02 * s);
-    ctx.lineTo(0.70 * s, -0.15 * s);
-    ctx.lineTo(0.70 * s, 0.19 * s);
-    ctx.closePath();
+    ctx.arc(0.32 * s, 0.02 * s, 0.22 * s, 0, Math.PI * 2);
     ctx.fill();
 
     // Lift arms rising forward from the front frame to the raised bucket.
@@ -2866,72 +3533,87 @@ export class Renderer {
 
   // A steel loader bucket around (bx, by): a back wall, a curved floor and a toothed
   // front lip, opening up-and-forward so it scoops the balloon it shoves.
-  private drawWheelLoaderBucket(bx: number, by: number, s: number): void {
+  private drawWheelLoaderBucket(bx: number, by: number, s0: number): void {
     const ctx = this.ctx;
+    const s = s0 * 0.82;
     ctx.save();
     ctx.translate(bx, by);
 
-    // Dark reinforcement bracket (attaches to arm and tilt cylinder)
+    // Dark mounting bracket where the lift arm and tilt link pin on.
     ctx.fillStyle = WHEELLOADER_BUCKET_DARK;
-    ctx.beginPath();
-    ctx.moveTo(-0.18 * s, -0.15 * s);
-    ctx.lineTo(-0.18 * s, 0.05 * s);
-    ctx.lineTo(-0.08 * s, 0.12 * s);
-    ctx.lineTo(-0.06 * s, -0.12 * s);
-    ctx.closePath();
+    this.roundedRectPath(-0.2 * s, -0.12 * s, 0.1 * s, 0.2 * s, 0.03 * s);
     ctx.fill();
 
-    // Main side plate
-    ctx.fillStyle = WHEELLOADER_BUCKET_COLOR;
-    ctx.beginPath();
-    ctx.moveTo(-0.12 * s, -0.18 * s); // top back
-    ctx.lineTo(-0.15 * s, 0.10 * s);  // bottom back
-    ctx.quadraticCurveTo(-0.05 * s, 0.18 * s, 0.05 * s, 0.18 * s); // curved heel
-    ctx.lineTo(0.24 * s, 0.18 * s);   // bottom front lip
-    ctx.lineTo(0.24 * s, 0.06 * s);   // straight up a bit
-    ctx.lineTo(-0.05 * s, -0.18 * s); // angled back to top
-    ctx.closePath();
-    ctx.fill();
-
-    // Side plate inset (depth detail)
-    ctx.fillStyle = WHEELLOADER_BUCKET_DARK;
-    ctx.beginPath();
-    ctx.moveTo(-0.08 * s, -0.12 * s);
-    ctx.lineTo(-0.11 * s, 0.08 * s);
-    ctx.quadraticCurveTo(-0.03 * s, 0.14 * s, 0.05 * s, 0.14 * s);
-    ctx.lineTo(0.18 * s, 0.14 * s);
-    ctx.lineTo(0.18 * s, 0.08 * s);
-    ctx.lineTo(-0.02 * s, -0.12 * s);
-    ctx.closePath();
-    ctx.fill();
-
-    // Structural ribs on the side
-    ctx.fillStyle = WHEELLOADER_DETAIL_COLOR;
-    ctx.beginPath();
-    ctx.moveTo(-0.13 * s, -0.10 * s);
-    ctx.lineTo(-0.15 * s, 0.05 * s);
-    ctx.lineTo(-0.12 * s, 0.07 * s);
-    ctx.lineTo(-0.10 * s, -0.08 * s);
-    ctx.closePath();
-    ctx.fill();
-
-    // Teeth on the front lip (pointing right)
-    ctx.fillStyle = WHEELLOADER_DETAIL_COLOR;
-    for (let k = 0; k < 3; k++) {
-      const tx = 0.22 * s + k * 0.02 * s;
-      const ty = 0.18 * s - k * 0.015 * s;
+    // Side plate of a curled scoop: rounded back sweeping into a flat floor and
+    // a forward lip, the classic side-profile "C".
+    const side = () => {
       ctx.beginPath();
-      ctx.moveTo(tx, ty);
-      ctx.lineTo(tx + 0.08 * s, ty); // tip
-      ctx.lineTo(tx + 0.03 * s, ty - 0.05 * s); // top edge of tooth
+      ctx.moveTo(-0.04 * s, -0.2 * s);
+      ctx.bezierCurveTo(-0.22 * s, -0.12 * s, -0.2 * s, 0.17 * s, 0.02 * s, 0.18 * s);
+      ctx.lineTo(0.26 * s, 0.18 * s);
+      ctx.lineTo(0.26 * s, 0.11 * s);
+      ctx.quadraticCurveTo(0.12 * s, -0.06 * s, -0.04 * s, -0.2 * s);
+      ctx.closePath();
+    };
+    const steel = ctx.createLinearGradient(0, -0.2 * s, 0, 0.18 * s);
+    steel.addColorStop(0, this.shadeColor(WHEELLOADER_BUCKET_COLOR, 0.28));
+    steel.addColorStop(0.55, WHEELLOADER_BUCKET_COLOR);
+    steel.addColorStop(1, this.shadeColor(WHEELLOADER_BUCKET_COLOR, -0.25));
+    ctx.fillStyle = WHEELLOADER_BUCKET_DARK;
+    ctx.save();
+    ctx.translate(0.012 * s, 0.014 * s);
+    side();
+    ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = steel;
+    side();
+    ctx.fill();
+
+    // The curled shell's thick rolled edge (reads as the bucket's back wall).
+    ctx.strokeStyle = this.shadeColor(WHEELLOADER_BUCKET_COLOR, 0.42);
+    ctx.lineWidth = Math.max(1.5, 0.03 * s);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-0.04 * s, -0.19 * s);
+    ctx.bezierCurveTo(-0.2 * s, -0.11 * s, -0.18 * s, 0.15 * s, 0.02 * s, 0.165 * s);
+    ctx.stroke();
+
+    // Inset side panel with two stiffening ribs.
+    ctx.fillStyle = this.withAlpha(WHEELLOADER_BUCKET_DARK, 0.45);
+    ctx.beginPath();
+    ctx.moveTo(-0.02 * s, -0.1 * s);
+    ctx.bezierCurveTo(-0.12 * s, -0.04 * s, -0.11 * s, 0.11 * s, 0.03 * s, 0.12 * s);
+    ctx.lineTo(0.18 * s, 0.12 * s);
+    ctx.quadraticCurveTo(0.08 * s, 0.0, -0.02 * s, -0.1 * s);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = this.withAlpha(WHEELLOADER_BUCKET_DARK, 0.8);
+    ctx.lineWidth = Math.max(1, 0.018 * s);
+    for (const rx of [0.03, 0.1]) {
+      ctx.beginPath();
+      ctx.moveTo(rx * s, 0.165 * s);
+      ctx.lineTo((rx - 0.05) * s, -0.02 * s);
+      ctx.stroke();
+    }
+
+    // Hardened cutting edge and bolt-on teeth along the lip.
+    ctx.fillStyle = WHEELLOADER_DETAIL_COLOR;
+    this.roundedRectPath(0.0, 0.165 * s, 0.27 * s, 0.035 * s, 0.012 * s);
+    ctx.fill();
+    for (let k = 0; k < 2; k++) {
+      const tx = 0.24 * s + k * 0.018 * s;
+      const ty = 0.19 * s - k * 0.03 * s;
+      ctx.fillStyle = '#D7DCE3';
+      ctx.beginPath();
+      ctx.moveTo(tx, ty - 0.03 * s);
+      ctx.lineTo(tx + 0.07 * s, ty - 0.005 * s);
+      ctx.lineTo(tx, ty + 0.01 * s);
       ctx.closePath();
       ctx.fill();
     }
-    
-    // Bottom wear plate
-    ctx.fillStyle = WHEELLOADER_DETAIL_COLOR;
-    this.roundedRectPath(0.0 * s, 0.18 * s, 0.24 * s, 0.025 * s, 0.01 * s);
-    ctx.fill();
+    // Pin bosses on the bracket.
+    this.paintPivotPin(-0.15 * s, -0.07 * s, 0.025 * s);
+    this.paintPivotPin(-0.15 * s, 0.04 * s, 0.025 * s);
 
     ctx.restore();
   }
@@ -2947,25 +3629,11 @@ export class Renderer {
     // Invite-to-tap pulse glow when available.
     if (available) {
       const pulse = loader.buttonPulse;
-      ctx.save();
-      ctx.globalAlpha = 0.25 + 0.35 * pulse;
-      ctx.beginPath();
-      ctx.arc(cx, cy, r * (1.1 + 0.12 * pulse), 0, Math.PI * 2);
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-      ctx.fill();
-      ctx.restore();
+      this.paintButtonHalo(cx, cy, r, pulse);
     }
 
     // Button disc.
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fillStyle = available ? 'rgba(255, 255, 255, 0.9)' : 'rgba(214, 222, 230, 0.75)';
-    ctx.fill();
-    ctx.lineWidth = Math.max(2, r * 0.08);
-    ctx.strokeStyle = available ? WHEELLOADER_BODY_DARK : 'rgba(120, 140, 160, 0.8)';
-    ctx.stroke();
-    ctx.restore();
+    this.paintButtonDisc(cx, cy, r, available, WHEELLOADER_BODY_DARK);
 
     // Loader icon inside (dimmed during cooldown), facing right with the bucket raised,
     // plus a couple of motion chevrons ahead of the bucket to read as "shove".
@@ -3708,6 +4376,7 @@ export class Renderer {
       ctx.fillStyle = armColor;
       this.armQuadPath(x1, y1, x2, y2, w1, w2);
       ctx.fill();
+      this.shadeArmPlate(x1, y1, x2, y2, w1, w2, darkColor);
     };
     drawSegment(sx, sy, ex, ey, s * 0.14, s * 0.10);
     drawSegment(ex, ey, bx, by, s * 0.10, s * 0.07);
@@ -3752,15 +4421,16 @@ export class Renderer {
       ctx.beginPath();
       ctx.arc(jx, jy, jr * s, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = armColor;
-      ctx.beginPath();
-      ctx.arc(jx, jy, jr * s * 0.48, 0, Math.PI * 2);
-      ctx.fill();
+      this.paintPivotPin(jx, jy, jr * s * 0.52);
     }
     ctx.save();
     ctx.translate(bx, by);
     ctx.rotate(bucketAngle + 0.35);
-    ctx.fillStyle = bucketColor;
+    const steel = ctx.createLinearGradient(0, -0.1 * s, 0, 0.18 * s);
+    steel.addColorStop(0, this.shadeColor(bucketColor, 0.3));
+    steel.addColorStop(0.5, bucketColor);
+    steel.addColorStop(1, this.shadeColor(bucketColor, -0.3));
+    ctx.fillStyle = steel;
     ctx.beginPath();
     ctx.moveTo(-0.17 * s, -0.10 * s);
     ctx.quadraticCurveTo(-0.19 * s, 0.16 * s, 0.02 * s, 0.18 * s);
@@ -3786,11 +4456,14 @@ export class Renderer {
     ctx.save();
     for (const puff of plane.trail) {
       const fade = Math.max(0, 1 - puff.age / PURPLE_PLANE_TRAIL_LIFETIME) * plane.alpha;
-      ctx.globalAlpha = fade * 0.42;
-      ctx.fillStyle = PURPLE_PLANE_TRAIL_COLOR;
-      ctx.beginPath();
-      ctx.arc(puff.x, puff.y, puff.radius * (1 + puff.age * 0.22), 0, Math.PI * 2);
-      ctx.fill();
+      const pr = puff.radius * (1.1 + puff.age * 0.45);
+      ctx.globalAlpha = fade * 0.5;
+      const pg = ctx.createRadialGradient(puff.x - pr * 0.25, puff.y - pr * 0.3, pr * 0.1, puff.x, puff.y, pr);
+      pg.addColorStop(0, 'rgba(255, 255, 255, 0.95)');
+      pg.addColorStop(0.45, this.withAlpha(PURPLE_PLANE_TRAIL_COLOR, 0.7));
+      pg.addColorStop(1, this.withAlpha(PURPLE_PLANE_TRAIL_COLOR, 0));
+      ctx.fillStyle = pg;
+      ctx.fillRect(puff.x - pr, puff.y - pr, pr * 2, pr * 2);
     }
     ctx.restore();
   }
@@ -3840,6 +4513,106 @@ export class Renderer {
     ctx.restore();
   }
 
+  // ── Shared spawn-button chrome ─────────────────────────────────────────────
+
+  // Breathing "tap me" halo: a soft luminous ring rather than a flat disc.
+  private paintButtonHalo(cx: number, cy: number, r: number, pulse: number): void {
+    const ctx = this.ctx;
+    const outer = r * (1.16 + 0.08 * pulse);
+    const g = ctx.createRadialGradient(cx, cy, r * 0.95, cx, cy, outer);
+    g.addColorStop(0, `rgba(255, 255, 255, ${0.45 + 0.35 * pulse})`);
+    g.addColorStop(0.45, `rgba(255, 250, 225, ${0.18 + 0.18 * pulse})`);
+    g.addColorStop(1, 'rgba(255, 250, 225, 0)');
+    ctx.save();
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(cx, cy, outer, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // A beveled, glassy medallion: soft contact shadow, a lit metal-ish accent
+  // bezel, a pearlescent inset face with a top inner shadow, and a gloss sheen.
+  private paintButtonDisc(cx: number, cy: number, r: number, available: boolean, accent: string): void {
+    const ctx = this.ctx;
+    const hex = accent.startsWith('#') ? accent : '#5C7894';
+    const tone = available ? hex : '#8D9AA8';
+    ctx.save();
+
+    // Contact shadow (offset down-left, away from the sun).
+    const shy = cy + r * 0.16;
+    const shx = cx - r * 0.08;
+    const sh = ctx.createRadialGradient(shx, shy, r * 0.7, shx, shy, r * 1.28);
+    sh.addColorStop(0, 'rgba(12, 30, 70, 0.34)');
+    sh.addColorStop(1, 'rgba(12, 30, 70, 0)');
+    ctx.fillStyle = sh;
+    ctx.beginPath();
+    ctx.arc(shx, shy, r * 1.28, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Bezel ring.
+    const ring = ctx.createLinearGradient(cx + r * 0.5, cy - r, cx - r * 0.5, cy + r);
+    ring.addColorStop(0, this.shadeColor(tone, 0.55));
+    ring.addColorStop(0.35, this.shadeColor(tone, 0.08));
+    ring.addColorStop(0.75, tone);
+    ring.addColorStop(1, this.shadeColor(tone, -0.4));
+    ctx.fillStyle = ring;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Thin dark groove separating bezel from face.
+    const fr = r * 0.85;
+    ctx.beginPath();
+    ctx.arc(cx, cy, fr + Math.max(1, r * 0.025), 0, Math.PI * 2);
+    ctx.fillStyle = this.withAlpha(this.shadeColor(tone, -0.55), 0.55);
+    ctx.fill();
+
+    // Face.
+    const face = ctx.createRadialGradient(cx + fr * 0.25, cy - fr * 0.35, fr * 0.05, cx, cy, fr);
+    if (available) {
+      face.addColorStop(0, '#FFFFFF');
+      face.addColorStop(0.6, '#F6FAFE');
+      face.addColorStop(1, this.shadeColor(tone, 0.8));
+    } else {
+      face.addColorStop(0, '#EEF2F6');
+      face.addColorStop(1, '#C9D2DC');
+    }
+    ctx.fillStyle = face;
+    ctx.beginPath();
+    ctx.arc(cx, cy, fr, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Inner shadow cast by the bezel lip onto the top of the face.
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, fr, 0, Math.PI * 2);
+    ctx.clip();
+    const lip = ctx.createRadialGradient(cx, cy + fr * 0.18, fr * 0.82, cx, cy + fr * 0.18, fr * 1.22);
+    lip.addColorStop(0, 'rgba(20, 40, 80, 0)');
+    lip.addColorStop(1, 'rgba(20, 40, 80, 0.28)');
+    ctx.fillStyle = lip;
+    ctx.fillRect(cx - fr, cy - fr, fr * 2, fr * 2);
+    // Glass sheen across the upper half.
+    const gl = ctx.createLinearGradient(cx, cy - fr, cx, cy + fr * 0.1);
+    gl.addColorStop(0, 'rgba(255, 255, 255, 0.55)');
+    gl.addColorStop(1, 'rgba(255, 255, 255, 0)');
+    ctx.fillStyle = gl;
+    ctx.beginPath();
+    ctx.ellipse(cx, cy - fr * 0.42, fr * 0.78, fr * 0.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Crisp specular glint on the bezel.
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.75)';
+    ctx.lineWidth = Math.max(1, r * 0.035);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.93, -Math.PI * 0.62, -Math.PI * 0.18);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   private drawNewVehicleButton(
     cx: number,
     cy: number,
@@ -3851,23 +4624,9 @@ export class Renderer {
     drawIcon: () => void,
   ): void {
     const ctx = this.ctx;
-    if (available) {
-      ctx.save();
-      ctx.globalAlpha = 0.25 + 0.35 * pulse;
-      ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-      ctx.beginPath();
-      ctx.arc(cx, cy, r * (1.1 + 0.12 * pulse), 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
+    if (available) this.paintButtonHalo(cx, cy, r, pulse);
+    this.paintButtonDisc(cx, cy, r, available, color);
     ctx.save();
-    ctx.fillStyle = available ? 'rgba(255, 255, 255, 0.9)' : 'rgba(214, 222, 230, 0.75)';
-    ctx.strokeStyle = available ? color : 'rgba(120, 140, 160, 0.8)';
-    ctx.lineWidth = Math.max(2, r * 0.08);
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
     ctx.globalAlpha = available ? 1 : 0.4;
     drawIcon();
     ctx.restore();

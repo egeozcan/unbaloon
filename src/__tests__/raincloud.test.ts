@@ -9,23 +9,24 @@ import { Balloon } from '../balloon';
 import {
   RAIN_LIFETIME,
   RAIN_COOLDOWN,
-  RAIN_SLOW_FACTOR,
+  RAIN_SINK_FACTOR,
   RAIN_BODY_HALF_RATIO,
   RAIN_RETARGET_MIN,
   RAIN_RETARGET_MAX,
 } from '../constants';
 
-// Lightweight stand-in for a balloon the cloud can rain on. Counts the slow calls
+// Lightweight stand-in for a balloon the cloud can rain on. Counts the weight calls
 // (the manager's only responsibility toward a balloon) and mirrors the real
-// Balloon.applyRainSlow clamp so the recorded factor reads true.
+// Balloon.applyRainWeight clamp so the recorded factor reads true.
 class FakeTarget implements RainTarget {
   loaded = false;
+  radiusY = 20;
   rainSlow = 1;
   rainCalls = 0;
   constructor(public x: number, public y: number) {}
-  applyRainSlow(): void {
+  applyRainWeight(): void {
     this.rainCalls++;
-    this.rainSlow = Math.min(this.rainSlow, RAIN_SLOW_FACTOR);
+    this.rainSlow = Math.min(this.rainSlow, RAIN_SINK_FACTOR);
   }
 }
 
@@ -216,15 +217,15 @@ describe('RainCloudManager', () => {
   });
 
   describe('raining on balloons', () => {
-    it('slows a balloon sitting in the column below the cloud', () => {
+    it('weighs down a balloon sitting in the column below the cloud', () => {
       const r = makeRain();
       r.spawn();
       const b = new FakeTarget(r.x, 300); // directly under the cloud, well below it
       for (let i = 0; i < 5; i++) r.update(1 / 60, [b]);
-      // The manager's job is to *call* applyRainSlow on in-column balloons; the slow
-      // magnitude itself is verified against a real Balloon below.
+      // The manager's job is to *call* applyRainWeight on in-column balloons; the
+      // sink magnitude itself is verified against a real Balloon below.
       expect(b.rainCalls).toBeGreaterThan(0);
-      expect(b.rainSlow).toBeLessThan(1);
+      expect(b.rainSlow).toBeLessThan(0); // soaked past stall — sinking
     });
 
     it('ignores balloons outside the rain column', () => {
@@ -270,11 +271,13 @@ describe('RainCloudManager', () => {
       expect(cdTarget.rainSlow).toBe(1);
     });
 
-    it('throttles a real balloon to ~RAIN_SLOW_FACTOR of full rise speed under continuous rain', () => {
+    it('sinks a real balloon at ~RAIN_SINK_FACTOR of its rise speed under continuous rain', () => {
       // Two identical balloons, same forced rise speed; one is kept under the rain.
-      // The cloud applies the slow AFTER the balloon moves (game update order), so
-      // the steady-state multiplier is exactly RAIN_SLOW_FACTOR, frame-rate aside.
-      const startY = 560;
+      // The cloud applies the weight AFTER the balloon moves (game update order), so
+      // the steady-state multiplier is exactly RAIN_SINK_FACTOR, frame-rate aside —
+      // a soaked balloon drifts DOWN toward the ground vehicles while a clear one
+      // keeps rising.
+      const startY = 300;
       const rained = new Balloon(800, 600);
       const clear = new Balloon(800, 600);
       (rained as unknown as { speed: number }).speed = 80;
@@ -282,25 +285,38 @@ describe('RainCloudManager', () => {
       rained.y = clear.y = startY;
       const frames = 300;
       for (let i = 0; i < frames; i++) {
-        rained.update(1 / 60);   // balloon moves & recovers first…
-        rained.applyRainSlow();  // …then the cloud re-applies the slow
+        rained.update(1 / 60);    // balloon moves & recovers first…
+        rained.applyRainWeight(); // …then the cloud re-applies the weight
         clear.update(1 / 60);
       }
       const rainedRise = startY - rained.y;
       const clearRise = startY - clear.y;
-      expect(rainedRise).toBeGreaterThan(0);
-      // Throttled to the slow floor (a touch above it from the first, pre-slow frame).
+      expect(clearRise).toBeGreaterThan(0);
+      expect(rainedRise).toBeLessThan(0); // sank below where it started
+      // Sinking at the sink-factor fraction of full speed (a touch off from the
+      // first, pre-weight frame).
       const ratio = rainedRise / clearRise;
-      expect(ratio).toBeGreaterThan(RAIN_SLOW_FACTOR - 0.05);
-      expect(ratio).toBeLessThan(RAIN_SLOW_FACTOR + 0.05);
+      expect(ratio).toBeGreaterThan(RAIN_SINK_FACTOR - 0.05);
+      expect(ratio).toBeLessThan(RAIN_SINK_FACTOR + 0.05);
     });
 
-    it('recovers a balloon to full speed once the rain stops', () => {
+    it('dries a balloon back to full rise speed once the rain stops', () => {
       const b = new Balloon(800, 600);
-      b.applyRainSlow();
-      expect(b.rainSlow).toBeCloseTo(RAIN_SLOW_FACTOR, 5);
-      for (let i = 0; i < 60; i++) b.update(1 / 60); // no more rain
+      b.applyRainWeight();
+      expect(b.rainSlow).toBeCloseTo(RAIN_SINK_FACTOR, 5);
+      for (let i = 0; i < 90; i++) b.update(1 / 60); // no more rain
       expect(b.rainSlow).toBe(1);
+    });
+
+    it('stops weighing on a balloon resting at the floor, letting it bob there', () => {
+      const r = makeRain();
+      r.spawn();
+      // Bottom edge at the floor line (y + radiusY >= screenHeight): the rain lets
+      // it be, so it can recover and bob instead of being pushed off-screen.
+      const grounded = new FakeTarget(r.x, 600 - 10);
+      r.update(1 / 60, [grounded]);
+      expect(grounded.rainCalls).toBe(0);
+      expect(grounded.rainSlow).toBe(1);
     });
   });
 

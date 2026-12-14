@@ -12,6 +12,7 @@
     "verify:pwa": "node scripts/verify-pwa-build.mjs"
   },
   "devDependencies": {
+    "@fontsource/baloo-2": "^5.3.1",
     "@vite-pwa/assets-generator": "1.0.0",
     "typescript": "^5.5.3",
     "vite": "^7.3.1",

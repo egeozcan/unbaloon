@@ -1,5 +1,6 @@
 import { Balloon, SpecialType } from './balloon';
 import { Renderer } from './renderer';
+import { Scenery } from './scenery';
 import { AudioManager } from './audio';
 import { SessionManager, Phase } from './session';
 import { SurpriseManager, SurpriseEventType } from './surprise';
@@ -32,6 +33,7 @@ export class Game {
   private readonly onPlayAgain: () => void;
   private ctx: CanvasRenderingContext2D;
   private renderer: Renderer;
+  private scenery = new Scenery();
   private audio: AudioManager;
   private balloons: Balloon[] = [];
 
@@ -199,13 +201,15 @@ export class Game {
       () => this.audio.playTractorLoad(),
     );
 
-    // Update rain cloud: wanders near the top and slows any balloon caught in its
-    // downpour (it claims no balloon — slowed ones recover once they drift clear).
+    // Update rain cloud: wanders near the top and soaks any balloon caught in its
+    // downpour so heavy it sinks toward the ground vehicles (it claims no balloon —
+    // soaked ones dry off and recover once they drift clear).
     this.rainCloud.update(dt, this.balloons);
 
     // Update excavator: an autonomous digger that trundles along the floor, drives
-    // in under the nearest reachable balloon and chomps it with its bucket. It
-    // claims the balloon it holds (via `loaded`), so it draws from the free pool.
+    // in under the nearest reachable balloon, hauls it aloft and devours it in one
+    // big chomp (a full pop, whatever the balloon's number). It claims the balloon
+    // it holds (via `loaded`), so it draws from the free pool.
     this.excavator.update(
       dt,
       freeBalloons,
@@ -214,8 +218,9 @@ export class Game {
     );
 
     // Update fire truck: an autonomous truck that trundles along the floor, gets under
-    // the nearest balloon and hoses an upward jet that slows every balloon caught in
-    // the spray (it claims nothing — wet balloons recover once they drift clear).
+    // the nearest balloon and hoses an upward jet that boosts every balloon caught in
+    // the spray up toward the flying vehicles (it claims nothing — the boost fades
+    // once a balloon drifts clear).
     this.firetruck.update(dt, this.balloons);
 
     // Jeep: a player-draggable floor toy that also putters on its own. Its bumper
@@ -289,7 +294,14 @@ export class Game {
     ctx.save();
     ctx.scale(this.dpr, this.dpr);
 
-    this.renderer.drawBackground(this.width, this.height);
+    // Painted environment (sky, sun, clouds, terrain) — falls back to the plain
+    // gradient where offscreen canvases are unavailable (tests).
+    const t = this.elapsed;
+    if (Scenery.supported) {
+      this.scenery.drawEnvironment(ctx, t);
+    } else {
+      this.renderer.drawBackground(this.width, this.height);
+    }
 
     // Surprise events below balloons (rainbow, confetti, starburst)
     const event = this.surprise.getActiveEvent();
@@ -297,53 +309,75 @@ export class Game {
       this.renderer.drawSurpriseEventBelow(event, this.width, this.height);
     }
 
+    // Actors (balloons, vehicles, effects) render into their own layer so they
+    // share one soft drop shadow and one sun-lit colour grade.
+    const actorCtx = this.scenery.beginActors();
+    if (actorCtx) this.renderer.setContext(actorCtx);
+    // Vehicles get the per-actor toy lighting pass (volume, rim, outline).
+    const lit = <M extends { x: number; y: number; size: number; alpha: number }>(
+      m: M, draw: (m: M) => void, ground: boolean,
+    ): void => {
+      const alpha = m.alpha;
+      const scratch = actorCtx && alpha > 0 ? this.scenery.beginLitActor() : null;
+      if (!actorCtx || !scratch) {
+        draw(m);
+        return;
+      }
+      // Draw fully opaque (a view of the manager with alpha pinned to 1), then
+      // apply the fade once when stamping — overlapping parts never ghost.
+      const opaque = Object.create(m, { alpha: { value: 1 } }) as M;
+      this.renderer.setContext(scratch);
+      draw(opaque);
+      this.renderer.setContext(actorCtx);
+      this.scenery.endLitActor(actorCtx, m.x, m.y, m.size, alpha, ground);
+    };
+
     // The skywriter ribbon sits behind balloons so its delayed marks stay readable
     // without obscuring the toys in the playfield.
     this.renderer.drawPurplePlaneTrail(this.purplePlane);
 
+    // Bursting balloons render after the composite (crisp, no cast shadow).
     for (const b of this.balloons) {
+      if (actorCtx && b.state === 'popping') continue;
       this.renderer.drawBalloon(b);
     }
 
     // Bulldozer is a ground vehicle — it rides just above the balloons (so its
     // blade reads against the balloon it's shoving) but below the aircraft.
-    this.renderer.drawBulldozer(this.bulldozer);
+    lit(this.bulldozer, (v) => this.renderer.drawBulldozer(v), true);
 
     // Tractor is a ground vehicle too — drawn over the balloons so its trailer
     // deck cradles the loaded ones, but below the aircraft.
-    this.renderer.drawTractor(this.tractor);
+    lit(this.tractor, (v) => this.renderer.drawTractor(v), true);
 
     // Excavator is a ground vehicle as well — drawn over the balloons so its arm
     // and bucket read against the balloon it's gripping (alpha 0 when not out, so it
     // simply doesn't draw then).
-    this.renderer.drawExcavator(this.excavator);
+    lit(this.excavator, (v) => this.renderer.drawExcavator(v), true);
 
     // Fire truck is a ground vehicle too — drawn over the balloons so its water jet
     // reads against the balloons it is wetting (alpha 0 when not out).
-    this.renderer.drawFiretruck(this.firetruck);
+    lit(this.firetruck, (v) => this.renderer.drawFiretruck(v, !actorCtx), true);
 
     // Wheel loader is a ground vehicle as well — drawn over the balloons so its bucket
     // reads against the balloon it is shoving (alpha 0 when not out).
-    this.renderer.drawWheelLoader(this.wheelLoader);
+    lit(this.wheelLoader, (v) => this.renderer.drawWheelLoader(v), true);
 
     // New ground toys share the same over-balloon layer so their bumper, scoop, and
     // swinging buckets remain legible against the balloons they touch.
-    this.renderer.drawJeep(this.jeep);
-    this.renderer.drawBackhoe(this.backhoe);
-    this.renderer.drawWheeledExcavator(this.wheeledExcavator);
+    lit(this.jeep, (v) => this.renderer.drawJeep(v), true);
+    lit(this.backhoe, (v) => this.renderer.drawBackhoe(v), true);
+    lit(this.wheeledExcavator, (v) => this.renderer.drawWheeledExcavator(v), true);
 
     // Darts and helicopter ride above the balloons
     this.renderer.drawDarts(this.helicopter.darts);
-    this.renderer.drawHelicopter(this.helicopter);
+    lit(this.helicopter, (v) => this.renderer.drawHelicopter(v), false);
 
     // Missiles and both planes ride above the balloons too.
     this.renderer.drawMissiles(this.plane.missiles);
-    this.renderer.drawPlane(this.plane);
-    this.renderer.drawPurplePlane(this.purplePlane);
+    lit(this.plane, (v) => this.renderer.drawPlane(v), false);
+    lit(this.purplePlane, (v) => this.renderer.drawPurplePlane(v), false);
 
-    // Rain cloud weather sits in front of the play area — the downpour streaks
-    // read clearly over the balloons it is slowing.
-    this.renderer.drawRainCloud(this.rainCloud);
 
     // Surprise events above balloons (bubbles)
     if (event) {
@@ -354,6 +388,25 @@ export class Game {
     for (const fe of this.surprise.getFinaleEvents()) {
       this.renderer.drawSurpriseEventBelow(fe, this.width, this.height);
     }
+
+    if (actorCtx) {
+      this.renderer.setContext(ctx);
+      this.scenery.compositeActors(ctx);
+    }
+
+    // Rain cloud weather sits in front of the play area — the downpour streaks
+    // read clearly over the balloons it is slowing. Drawn after the actor
+    // composite so the rain column never casts a shadow.
+    if (actorCtx) {
+      for (const b of this.balloons) {
+        if (b.state === 'popping') this.renderer.drawBalloon(b);
+      }
+      this.renderer.drawPopFx();
+      this.renderer.drawFiretruckWater(this.firetruck);
+    }
+    this.renderer.drawRainCloud(this.rainCloud);
+
+    if (actorCtx) this.scenery.drawPost(ctx, t);
 
     // Spawn buttons (UI) — hidden while their vehicle is out and during the
     // finale (when spawning is disabled). The plane button stacks below the heli.
@@ -458,11 +511,14 @@ export class Game {
     this.tapBalloon(b);
   }
 
-  // Each excavator bucket "chomp" taps the held balloon once (decrement, or pop at
-  // 1). Reuses tapBalloon so surprise counting and pop sounds stay consistent,
-  // layering a metallic bite on top.
+  // The excavator devours its catch in ONE big chomp: the bite pops the balloon
+  // outright whatever its number — the only full-pop-in-one in the game.
+  // Collapsing the count before the tap keeps all pop bookkeeping (surprise
+  // counting, pop sound, vibration) flowing through tapBalloon, and counts the
+  // whole balloon as a single pop, layering a metallic bite on top.
   private chompBalloon(b: Balloon): void {
     this.audio.playExcavatorChomp();
+    b.number = 1;
     this.tapBalloon(b);
   }
 
@@ -865,5 +921,6 @@ export class Game {
     this.backhoe.setScreenSize(this.width, this.height);
     this.wheeledExcavator.setScreenSize(this.width, this.height);
     this.purplePlane.setScreenSize(this.width, this.height);
+    this.scenery.resize(this.width, this.height, this.dpr);
   }
 }

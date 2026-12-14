@@ -285,9 +285,10 @@ export const TRACTOR_DETAIL_COLOR = '#2A2F38';  // exhaust stack, panel lines
 // opposite the vehicle column. A storm cloud wanders left↔right near the top of
 // the screen with an organic random walk (it picks fresh drift targets at random
 // intervals rather than sweeping wall-to-wall like the tractor) and pours rain
-// over the balloons beneath it, slowing their rise for as long as they stay in
-// the downpour. It carries nothing, so when it fades the balloons recover on
-// their own.
+// over the balloons beneath it, soaking them so heavy they sink — herding them
+// down toward the ground vehicles (the fire truck's jet is its opposite number,
+// boosting balloons UP toward the flyers). It carries nothing, so when it fades
+// the balloons dry off and recover on their own.
 export const RAIN_LIFETIME = 30;   // seconds the cloud stays out
 export const RAIN_COOLDOWN = 35;   // seconds before it can be summoned again
 export const RAIN_SIZE_RATIO = 0.26;   // cloud body width relative to screen width
@@ -301,9 +302,12 @@ export const RAIN_RETARGET_MAX = 1.9;
 export const RAIN_EDGE_MARGIN = 8;     // CSS px the cloud keeps clear of the side walls
 export const RAIN_BOB_AMPLITUDE = 5;   // CSS px gentle vertical bob
 export const RAIN_BOB_FREQUENCY = 0.5; // Hz
-// Rain effect on balloons:
-export const RAIN_SLOW_FACTOR = 0.35;  // balloons under the rain rise at 35% speed
-export const RAIN_SLOW_RECOVERY = 1.4; // per-second return of the slow factor to 1 once clear of the rain
+// Rain effect on balloons: the rise-speed multiplier is driven down PAST zero, so
+// soaked balloons drift downward (at 40% of their rise speed) instead of merely
+// stalling. The cloud stops weighing on balloons resting at the floor, so they
+// bob gently there until the rain moves on.
+export const RAIN_SINK_FACTOR = -0.4;  // rise-speed multiplier floor under the rain (negative = sinking)
+export const RAIN_SLOW_RECOVERY = 1.4; // per-second return of the multiplier to 1 once clear of the rain
 export const RAIN_BAND_WIDTH_RATIO = 0.82; // rain column width relative to cloud width
 // Falling raindrops (purely visual — drawn procedurally from the cloud's anim clock):
 export const RAIN_DROP_COUNT = 30;     // streaks in flight under the cloud
@@ -339,7 +343,11 @@ export const EXCAVATOR_SHOULDER_DY = -0.18;
 export const EXCAVATOR_ARM_SPEED = 820;     // CSS px/s — how fast the bucket tip eases toward its goal
 export const EXCAVATOR_GRAB_DIST = 28;      // CSS px — bucket tip within this of a balloon's grab point catches it
 export const EXCAVATOR_GRAB_RISE = 0.35;    // grab point sits this×radiusY above a balloon's centre (bucket bites from above)
-export const EXCAVATOR_CHOMP_INTERVAL = 0.34; // seconds between bucket chomps while popping a held balloon
+export const EXCAVATOR_CHOMP_INTERVAL = 0.34; // seconds the renderer's jaw-snap pulse takes to decay after a bite
+// Once the arm has hauled a caught balloon up to its perch over the cab, the digger
+// savors it for this long, then devours it in ONE big chomp — the bite pops the
+// balloon outright whatever its number (the only full-pop-in-one in the game).
+export const EXCAVATOR_DEVOUR_DELAY = 0.55;
 
 export const EXCAVATOR_BODY_COLOR = '#F08A24';   // construction orange (distinct from the dozer's yellow)
 export const EXCAVATOR_BODY_DARK = '#C46A12';    // shading / button outline
@@ -357,9 +365,10 @@ export const EXCAVATOR_DETAIL_COLOR = '#2A2F38'; // exhaust stack, panel lines
 // A wheeled fire truck summoned from its own button (the 6th in the left vehicle
 // column). It trundles along the floor to get under the nearest balloon, swivels a
 // roof-mounted water monitor to aim at it, and hoses an upward fan of water — every
-// balloon caught in the spray rises slowly while it is wet, recovering once clear
-// (it claims nothing, like the rain cloud). The slow runs through the balloon's
-// shared wet-slow channel, so rain and the hose compose (whichever wets more wins).
+// balloon caught in the jet is boosted skyward, toward the flying vehicles (the
+// rain cloud is its opposite number, sinking balloons DOWN toward the ground
+// crew). It claims nothing: once clear of the jet the boost fades and balloons
+// return to their own gentle rise.
 export const FIRETRUCK_LIFETIME = 30;   // seconds the truck stays out
 export const FIRETRUCK_COOLDOWN = 35;   // seconds before it can be summoned again
 export const FIRETRUCK_FADE_DURATION = 1.2; // seconds it fades out at end of life
@@ -376,9 +385,10 @@ export const FIRETRUCK_AIM_SPEED = 4.6;     // rad/s the monitor eases toward it
 // The water jet (an upward fan from the nozzle):
 export const FIRETRUCK_SPRAY_RANGE_RATIO = 3.6; // jet reach relative to body length (size)
 export const FIRETRUCK_SPRAY_HALF_ANGLE = 0.22; // half-angle of the spray cone (~13°); balloons within it get wet
-// Wet-slow applied to balloons under the jet. Drives the same transient slow channel
-// as the rain (see Balloon.applyWaterSlow / RAIN_SLOW_RECOVERY for the dry-off rate).
-export const FIRETRUCK_SLOW_FACTOR = 0.32;  // balloons under the hose rise at 32% speed
+// Upward boost applied to balloons in the jet (see Balloon.applyWaterLift): extra
+// rise speed on top of a balloon's own float, decaying once it leaves the spray.
+export const FIRETRUCK_LIFT_SPEED = 170; // CSS px/s extra upward speed while in the jet
+export const FIRETRUCK_LIFT_DECAY = 240; // CSS px/s² fade of the boost once clear
 // Falling-jet droplets (purely visual — drawn procedurally from the truck's anim clock):
 export const FIRETRUCK_SPRAY_DROPS = 24;    // droplet streaks in flight along the jet
 export const FIRETRUCK_SPRAY_SPEED = 640;   // CSS px/s droplet travel speed along the jet
@@ -526,6 +536,9 @@ export const PURPLE_PLANE_TURN_RATE = 3.1;
 export const PURPLE_PLANE_PROP_SPEED = 39;
 export const PURPLE_PLANE_OVERSHOOT_RATIO = 0.28;
 export const PURPLE_PLANE_ARRIVE_RADIUS = 46;
+// Each run reverses and rotates by this much (see PLANE_RUN_TURN_BIAS) so
+// successive ribbon passes cross the sky from varied angles.
+export const PURPLE_PLANE_RUN_TURN_BIAS = 0.58;
 export const PURPLE_PLANE_TRAIL_LIFETIME = 2.2;
 export const PURPLE_PLANE_TRAIL_SPACING = 14;
 export const PURPLE_PLANE_MARK_RADIUS = 42;

@@ -13,8 +13,10 @@ import {
   PURPLE_PLANE_TRAIL_SPACING,
   PURPLE_PLANE_MARK_RADIUS,
   PURPLE_PLANE_MARK_CAP,
+  PURPLE_PLANE_RUN_TURN_BIAS,
 } from './constants';
 import { effectButtonX, effectButtonY, vehicleButtonRadius } from './buttonLayout';
+import { flyStrafe } from './flight';
 
 export type PurplePlaneState = 'idle' | 'active' | 'cooldown';
 
@@ -46,11 +48,14 @@ export class PurplePlaneManager {
   sparklePulse = 0;
   trail: SkyPuff[] = [];
 
+  // Direction of the current strafing run; the shared flight solver flips/rotates
+  // it each pass (public so the manager satisfies StrafingCraft).
+  runAngle = 0;
+
   private lifeTimer = 0;
   private cooldownTimer = 0;
   private focusX = 0;
   private focusY = 0;
-  private runAngle = 0;
   private lastPuffX = 0;
   private lastPuffY = 0;
   private marked = new Set<SkywriterTarget>();
@@ -195,28 +200,21 @@ export class PurplePlaneManager {
     }
   }
 
+  // Shared strafing flight (flight.ts, also flown by the plane); returns true on
+  // the turnaround, which is the skywriter's cue to cash in its marked balloons.
   private fly(dt: number): boolean {
-    const margin = this.size * 0.5;
-    const waypointX = Math.max(margin, Math.min(
-      this.screenWidth - margin,
-      this.focusX + Math.cos(this.runAngle) * this.overshoot,
-    ));
-    const waypointY = Math.max(margin, Math.min(
-      this.screenHeight - margin,
-      this.focusY + Math.sin(this.runAngle) * this.overshoot,
-    ));
-    const desired = Math.atan2(waypointY - this.y, waypointX - this.x);
-    this.heading = steer(this.heading, desired, PURPLE_PLANE_TURN_RATE * dt);
-    this.x += Math.cos(this.heading) * PURPLE_PLANE_SPEED * dt;
-    this.y += Math.sin(this.heading) * PURPLE_PLANE_SPEED * dt;
-    this.x = Math.max(margin, Math.min(this.screenWidth - margin, this.x));
-    this.y = Math.max(margin, Math.min(this.screenHeight - margin, this.y));
-
-    const dx = waypointX - this.x;
-    const dy = waypointY - this.y;
-    if (dx * dx + dy * dy > PURPLE_PLANE_ARRIVE_RADIUS * PURPLE_PLANE_ARRIVE_RADIUS) return false;
-    this.runAngle += Math.PI + 0.58;
-    return true;
+    return flyStrafe(this, dt, {
+      focusX: this.focusX,
+      focusY: this.focusY,
+      speed: PURPLE_PLANE_SPEED,
+      turnRate: PURPLE_PLANE_TURN_RATE,
+      overshoot: this.overshoot,
+      arriveRadius: PURPLE_PLANE_ARRIVE_RADIUS,
+      turnBias: PURPLE_PLANE_RUN_TURN_BIAS,
+      margin: this.size * 0.5,
+      screenWidth: this.screenWidth,
+      screenHeight: this.screenHeight,
+    });
   }
 
   private addTrailPuffs(ax: number, ay: number, bx: number, by: number): void {
@@ -288,20 +286,6 @@ export class PurplePlaneManager {
     this.propAngle = 0;
     this.animTime = 0;
   }
-}
-
-function angleDiff(from: number, to: number): number {
-  let difference = (to - from) % (Math.PI * 2);
-  if (difference > Math.PI) difference -= Math.PI * 2;
-  if (difference < -Math.PI) difference += Math.PI * 2;
-  return difference;
-}
-
-function steer(current: number, target: number, maxStep: number): number {
-  const difference = angleDiff(current, target);
-  if (difference > maxStep) return current + maxStep;
-  if (difference < -maxStep) return current - maxStep;
-  return target;
 }
 
 function segmentPointDistance(

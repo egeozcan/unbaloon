@@ -1,5 +1,7 @@
+import '@fontsource/baloo-2/latin-800.css';
 import { registerSW } from 'virtual:pwa-register';
 import { Game } from './game';
+import { Scenery } from './scenery';
 import {
   PwaController,
   PwaView,
@@ -104,12 +106,52 @@ const game = new Game(canvas, () => {
   playAgainScreen.classList.remove('hidden');
   pwa.setSafePromptSurface(true);
 });
+if (import.meta.env.DEV) {
+  // Dev-only hook for visual regression captures.
+  (window as unknown as { __game: Game }).__game = game;
+}
+
+// Live painted backdrop behind the title screen, so the very first frame the
+// player sees is the same lit world they are about to play in.
+// Warm the display face so canvas numerals pick it up on the first frames.
+void document.fonts?.load('800 48px "Baloo 2"').catch(() => undefined);
+
+let attractRaf = 0;
+function startAttractLoop(): void {
+  if (!Scenery.supported) return;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const scenery = new Scenery();
+  const t0 = performance.now();
+  const frame = (now: number) => {
+    const dpr = window.devicePixelRatio || 1;
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    scenery.resize(w, h, dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const t = (now - t0) / 1000;
+    scenery.drawEnvironment(ctx, t);
+    scenery.drawPost(ctx, t);
+    attractRaf = requestAnimationFrame(frame);
+  };
+  attractRaf = requestAnimationFrame(frame);
+}
+function stopAttractLoop(): void {
+  cancelAnimationFrame(attractRaf);
+  attractRaf = 0;
+}
+startAttractLoop();
 
 startBtn.addEventListener('click', () => {
   if (updateApplying) {
     return;
   }
 
+  stopAttractLoop();
   startScreen.classList.add('hidden');
   pwa.setSafePromptSurface(false);
   game.start();

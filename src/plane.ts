@@ -22,6 +22,7 @@ import {
   MISSILE_RANGE_MAX,
 } from './constants';
 import { vehicleButtonRadius, vehicleButtonX, vehicleButtonY } from './buttonLayout';
+import { flyStrafe, steer } from './flight';
 
 export type PlaneState = 'idle' | 'active' | 'cooldown';
 
@@ -41,22 +42,6 @@ export interface Missile {
   age: number;
   // The balloon this missile is homing toward. Re-acquired if it dies/leaves.
   target: MissileTarget | null;
-}
-
-// Smallest signed angle to rotate `from` toward `to`, in (-π, π].
-function angleDiff(from: number, to: number): number {
-  let d = (to - from) % (Math.PI * 2);
-  if (d > Math.PI) d -= Math.PI * 2;
-  if (d < -Math.PI) d += Math.PI * 2;
-  return d;
-}
-
-// Turn `current` toward `target` by at most `maxStep` radians.
-function steer(current: number, target: number, maxStep: number): number {
-  const d = angleDiff(current, target);
-  if (d > maxStep) return current + maxStep;
-  if (d < -maxStep) return current - maxStep;
-  return target;
 }
 
 export class PlaneManager {
@@ -79,8 +64,9 @@ export class PlaneManager {
   private focusX: number = 0;
   private focusY: number = 0;
 
-  // Direction (radians) of the current strafing run; flips/rotates each pass.
-  private runAngle: number = 0;
+  // Direction (radians) of the current strafing run; the shared flight solver
+  // flips/rotates it each pass (public so the manager satisfies StrafingCraft).
+  runAngle: number = 0;
 
   private screenWidth: number = 0;
   private screenHeight: number = 0;
@@ -229,35 +215,21 @@ export class PlaneManager {
 
   // Bank toward the run's waypoint — a point past the focus, kept on-screen — so
   // the plane flies through and beyond the focus. On reaching it, reverse and
-  // rotate for the next pass, which returns from another direction.
+  // rotate for the next pass, which returns from another direction. (The shared
+  // solver in flight.ts, also flown by the purple skywriter.)
   private fly(dt: number): void {
-    const overshoot = this.overshoot;
-    const margin = this.size * 0.5;
-    // The waypoint sits past the focus along the run direction, but is clamped
-    // on-screen so the turnaround is anchored where the plane can actually reach.
-    const wx = Math.max(margin, Math.min(this.screenWidth - margin,
-      this.focusX + Math.cos(this.runAngle) * overshoot));
-    const wy = Math.max(margin, Math.min(this.screenHeight - margin,
-      this.focusY + Math.sin(this.runAngle) * overshoot));
-
-    const desired = Math.atan2(wy - this.y, wx - this.x);
-    this.heading = steer(this.heading, desired, PLANE_TURN_RATE * dt);
-
-    this.x += Math.cos(this.heading) * PLANE_SPEED * dt;
-    this.y += Math.sin(this.heading) * PLANE_SPEED * dt;
-
-    // Reached this run's waypoint → reverse direction and rotate so the next
-    // pass returns from a fresh angle, sweeping around the focus over time.
-    const dx = wx - this.x;
-    const dy = wy - this.y;
-    if (dx * dx + dy * dy <= PLANE_ARRIVE_RADIUS * PLANE_ARRIVE_RADIUS) {
-      this.runAngle += Math.PI + PLANE_RUN_TURN_BIAS;
-    }
-
-    // Safety net: a banking U-turn near an edge can briefly steer outward — never
-    // let the plane leave the screen entirely.
-    this.x = Math.max(margin, Math.min(this.screenWidth - margin, this.x));
-    this.y = Math.max(margin, Math.min(this.screenHeight - margin, this.y));
+    flyStrafe(this, dt, {
+      focusX: this.focusX,
+      focusY: this.focusY,
+      speed: PLANE_SPEED,
+      turnRate: PLANE_TURN_RATE,
+      overshoot: this.overshoot,
+      arriveRadius: PLANE_ARRIVE_RADIUS,
+      turnBias: PLANE_RUN_TURN_BIAS,
+      margin: this.size * 0.5,
+      screenWidth: this.screenWidth,
+      screenHeight: this.screenHeight,
+    });
   }
 
   private fire<T extends MissileTarget>(dt: number, targets: T[], onFire?: () => void): void {

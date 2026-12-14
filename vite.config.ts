@@ -9,6 +9,9 @@ export default defineConfig({
       strategies: 'generateSW',
       registerType: 'prompt',
       injectRegister: false,
+      workbox: {
+        globPatterns: ['**/*.{js,css,html,woff2}'],
+      },
       includeAssets: [
         'favicon.ico',
         'apple-touch-icon-180x180.png',

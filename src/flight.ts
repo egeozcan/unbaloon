@@ -1,0 +1,75 @@
+// Shared fixed-wing flight for the plane and the purple skywriter: both strafe
+// around the player's focus point by flying at a waypoint a fixed overshoot PAST
+// the focus (clamped on-screen), then reversing — plus a turn bias — for the next
+// pass, so successive runs sweep in from varied directions.
+
+// Smallest signed angle to rotate `from` toward `to`, in (-π, π].
+export function angleDiff(from: number, to: number): number {
+  let d = (to - from) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return d;
+}
+
+// Turn `current` toward `target` by at most `maxStep` radians.
+export function steer(current: number, target: number, maxStep: number): number {
+  const d = angleDiff(current, target);
+  if (d > maxStep) return current + maxStep;
+  if (d < -maxStep) return current - maxStep;
+  return target;
+}
+
+// The mutable pose a strafing craft shares with the solver. Both plane managers
+// satisfy this structurally (the solver advances position, banks the heading, and
+// rotates runAngle at each turnaround).
+export interface StrafingCraft {
+  x: number;
+  y: number;
+  heading: number;  // travel direction, radians
+  runAngle: number; // direction of the current strafing run; rotated each pass
+}
+
+export interface StrafeParams {
+  focusX: number;
+  focusY: number;
+  speed: number;        // CSS px/s cruise speed
+  turnRate: number;     // rad/s banking limit
+  overshoot: number;    // how far past the focus each run flies
+  arriveRadius: number; // reaching within this of the waypoint ends the run
+  turnBias: number;     // extra rotation on top of the reversal each pass
+  margin: number;       // half the craft size — the craft is kept fully on-screen
+  screenWidth: number;
+  screenHeight: number;
+}
+
+// Advance one frame of the strafing flight; returns true when the waypoint was
+// reached and the craft reversed for its next pass (the skywriter cashes in its
+// marked balloons on that signal).
+export function flyStrafe(craft: StrafingCraft, dt: number, p: StrafeParams): boolean {
+  // The waypoint sits past the focus along the run direction, but is clamped
+  // on-screen so the turnaround is anchored where the craft can actually reach.
+  const wx = clamp(p.focusX + Math.cos(craft.runAngle) * p.overshoot, p.margin, p.screenWidth - p.margin);
+  const wy = clamp(p.focusY + Math.sin(craft.runAngle) * p.overshoot, p.margin, p.screenHeight - p.margin);
+
+  const desired = Math.atan2(wy - craft.y, wx - craft.x);
+  craft.heading = steer(craft.heading, desired, p.turnRate * dt);
+  craft.x += Math.cos(craft.heading) * p.speed * dt;
+  craft.y += Math.sin(craft.heading) * p.speed * dt;
+
+  // Safety net: a banking U-turn near an edge can briefly steer outward — never
+  // let the craft leave the screen entirely.
+  craft.x = clamp(craft.x, p.margin, p.screenWidth - p.margin);
+  craft.y = clamp(craft.y, p.margin, p.screenHeight - p.margin);
+
+  // Reached this run's waypoint → reverse direction and rotate so the next pass
+  // returns from a fresh angle, sweeping around the focus over time.
+  const dx = wx - craft.x;
+  const dy = wy - craft.y;
+  if (dx * dx + dy * dy > p.arriveRadius * p.arriveRadius) return false;
+  craft.runAngle += Math.PI + p.turnBias;
+  return true;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, v));
+}
