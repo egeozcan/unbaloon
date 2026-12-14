@@ -120,6 +120,37 @@ describe('grader passes', () => {
     expect(b.number).toBe(1);
   });
 
+  it('keeps contact when a swaying balloon moves with the reversing blade', () => {
+    const g = driving();
+    const b = low(633);
+    for (let i = 0; i < 40 && g.x < 700; i++) {
+      g.update(0.1, [b], tap);
+      g.cancelLift(b);
+    }
+    g.update(GRADER_TURN_DURATION, [b], tap);
+    expect(g.bladeX - b.x).toBe(77);
+    expect(b.number).toBe(2);
+    // Both frames overlap the 80px reach, although the old blade position
+    // is 83px away from the balloon's new position.
+    b.x -= 6;
+    g.update(0.1, [b], tap);
+    expect(g.bladeX - b.x).toBeLessThan(80);
+    expect(b.number).toBe(2);
+  });
+
+  it('does not sweep fresh balloons while stopped or across a resize jump', () => {
+    const g = driving();
+    for (let i = 0; i < 40 && g.x < 700; i++) g.update(0.1, [], tap);
+    const atWall = low(g.bladeX);
+    g.update(GRADER_TURN_DURATION, [atWall], tap);
+    expect(atWall.number).toBe(3);
+    g.setScreenSize(480, 600);
+    const between = low(530);
+    g.update(0.1, [between], tap);
+    expect(between.number).toBe(3);
+    expect(g.x).toBeLessThanOrEqual(480 - g.size / 2);
+  });
+
   it('skips high, below-screen, carried, dragged, special, finale and bursting balloons', () => {
     const g = driving();
     const balloons = [low(110, 440), low(110, 601), low(110), low(110), low(110), low(110), low(110, 560, 1)];

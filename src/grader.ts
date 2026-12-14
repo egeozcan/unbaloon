@@ -109,12 +109,9 @@ export class GraderManager {
     }
 
     this.bladePulse = Math.max(0, this.bladePulse - dt * 4);
-    // A balloon can leave the blade even while the machine is stopped.
-    for (const b of this.turnContacts) {
-      if (!this.inReach(b, this.bladeX)) this.turnContacts.delete(b);
-    }
     if (this.turnRemaining > 0) {
       this.turnRemaining = Math.max(0, this.turnRemaining - dt);
+      this.releaseSeparatedContacts();
       return;
     }
 
@@ -126,6 +123,7 @@ export class GraderManager {
     this.x = pos;
     this.velocity = vel;
     if (from !== this.bladeX) this.sweep(from, balloons, tap);
+    this.releaseSeparatedContacts();
 
     if (this.x === goal) {
       this.direction *= -1;
@@ -137,6 +135,14 @@ export class GraderManager {
         if (this.inReach(b, this.bladeX)) this.turnContacts.add(b);
       }
       this.graded.clear();
+    }
+  }
+
+  // Compare positions from the same frame. A balloon swaying along with the
+  // reversing blade can be out of range of its previous position only.
+  private releaseSeparatedContacts(): void {
+    for (const b of this.turnContacts) {
+      if (!this.inReach(b, this.bladeX)) this.turnContacts.delete(b);
     }
   }
 
