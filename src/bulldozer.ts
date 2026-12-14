@@ -7,7 +7,7 @@ import {
   BULLDOZER_SPEED,
   BULLDOZER_PUSH_SPEED,
   BULLDOZER_TURN_RATE,
-  BULLDOZER_TRACK_SPEED,
+  BULLDOZER_ACCEL,
   BULLDOZER_BLADE_REACH_RATIO,
   BULLDOZER_BLADE_HALF_RATIO,
   BULLDOZER_ENGAGE_RATIO,
@@ -60,7 +60,8 @@ export class BulldozerManager {
   y: number = 0;
   heading: number = 0;
 
-  trackPhase: number = 0; // animates the rolling tracks / wheels
+  trackPhase: number = 0; // distance the tracks have rolled along the heading (CSS px)
+  private speed: number = 0; // current forward speed while manoeuvring (CSS px/s)
   // True on the frame a crush bite lands — the renderer judders the blade.
   crushing: boolean = false;
 
@@ -168,6 +169,7 @@ export class BulldozerManager {
     this.x = Math.max(this.size * 0.5, this.buttonX);
     this.y = this.buttonY;
     this.heading = 0;
+    this.speed = 0;
     this.clampToScreen();
   }
 
@@ -179,7 +181,6 @@ export class BulldozerManager {
     onCrush: (target: T) => void,
   ): void {
     this.animTime += dt;
-    this.trackPhase += BULLDOZER_TRACK_SPEED * dt;
 
     if (this.state === 'cooldown') {
       this.cooldownTimer += dt;
@@ -195,8 +196,13 @@ export class BulldozerManager {
     this.lifeTimer += dt;
     this.crushing = false;
 
+    const x0 = this.x;
+    const y0 = this.y;
     if (this.phase === 'push') this.updatePush(dt, targets, onCrush);
     else this.updateSeek(dt, targets);
+    // Tracks roll by the distance actually covered along the heading (negative
+    // when the dozer backs or is shoved backwards).
+    this.trackPhase += (this.x - x0) * Math.cos(this.heading) + (this.y - y0) * Math.sin(this.heading);
 
     if (this.lifeTimer >= BULLDOZER_LIFETIME) {
       this.releaseAll();
@@ -211,8 +217,12 @@ export class BulldozerManager {
   private updateSeek<T extends PushTarget>(dt: number, targets: T[]): void {
     const target = this.nearestTarget(targets);
     if (!target) {
-      // Nothing to crush — ease back to facing right and idle in place.
+      // Nothing to crush — coast to a stop and ease back to facing right.
       this.heading = steer(this.heading, 0, BULLDOZER_TURN_RATE * dt);
+      this.throttle(0, dt);
+      this.x += Math.cos(this.heading) * this.speed * dt;
+      this.y += Math.sin(this.heading) * this.speed * dt;
+      this.clampToScreen();
       return;
     }
 
@@ -224,9 +234,15 @@ export class BulldozerManager {
     const dy = behindY - this.y;
     const dist = Math.hypot(dx, dy);
 
-    this.heading = steer(this.heading, Math.atan2(dy, dx), BULLDOZER_TURN_RATE * dt);
-    this.x += Math.cos(this.heading) * BULLDOZER_SPEED * dt;
-    this.y += Math.sin(this.heading) * BULLDOZER_SPEED * dt;
+    const want = Math.atan2(dy, dx);
+    this.heading = steer(this.heading, want, BULLDOZER_TURN_RATE * dt);
+    // Throttle back in tight turns and brake on the approach, like a real dozer.
+    const err = Math.abs(Math.atan2(Math.sin(want - this.heading), Math.cos(want - this.heading)));
+    const turnFactor = Math.max(0.35, Math.cos(Math.min(err, Math.PI / 2)));
+    const approach = Math.sqrt(2 * BULLDOZER_ACCEL * dist);
+    this.throttle(Math.min(BULLDOZER_SPEED * turnFactor, approach), dt);
+    this.x += Math.cos(this.heading) * this.speed * dt;
+    this.y += Math.sin(this.heading) * this.speed * dt;
     this.clampToScreen();
 
     // Tucked in behind the balloon → commit to a sweep of its whole lane toward
@@ -294,9 +310,13 @@ export class BulldozerManager {
 
     this.heading = steer(this.heading, this.pushDir < 0 ? Math.PI : 0, BULLDOZER_TURN_RATE * dt);
     const follow = Math.min(1, (BULLDOZER_SPEED * dt) / (dist || 1));
+    const px = this.x;
+    const py = this.y;
     this.x += dx * follow;
     this.y += dy * follow;
     this.clampToScreen();
+    // Carry the pushing pace into the next seek so it doesn't jolt from rest.
+    if (dt > 0) this.speed = Math.min(BULLDOZER_SPEED, Math.hypot(this.x - px, this.y - py) / dt);
 
     // Once the blade is in contact, shove the whole caught row toward the wall;
     // each balloon pins where it meets the wall, the rest stacking up in a column.
@@ -320,6 +340,11 @@ export class BulldozerManager {
     } else {
       this.crushTimer = 0;
     }
+  }
+
+  private throttle(goal: number, dt: number): void {
+    const dv = BULLDOZER_ACCEL * dt;
+    this.speed = Math.abs(goal - this.speed) <= dv ? goal : this.speed + Math.sign(goal - this.speed) * dv;
   }
 
   // Distance from a balloon's centre at which the dozer lines up behind it, so
@@ -400,6 +425,7 @@ export class BulldozerManager {
     this.clear();
     this.animTime = 0;
     this.trackPhase = 0;
+    this.speed = 0;
     this.heading = 0;
   }
 }

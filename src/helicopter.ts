@@ -16,7 +16,10 @@ import {
   DART_RANGE_MIN,
   DART_RANGE_MAX,
   DART_SPREAD,
+  HELICOPTER_MAX_TILT,
+  HELICOPTER_TILT_PER_SPEED,
 } from './constants';
+import { smoothToward } from './motion';
 import { vehicleButtonRadius, vehicleButtonX, vehicleButtonY } from './buttonLayout';
 
 export type HeliState = 'idle' | 'active' | 'cooldown';
@@ -46,7 +49,12 @@ export class HelicopterManager {
   y: number = 0;
 
   rotorAngle: number = 0;
+  // Body pitch (rad, + = nose down to the right). Like a real helicopter it
+  // tips its rotor into the direction it is being flown.
+  tilt: number = 0;
   darts: Dart[] = [];
+  private lastX: number = 0;
+  private velX: number = 0;
 
   private animTime: number = 0;
   private bobOffset: number = 0;
@@ -157,6 +165,9 @@ export class HelicopterManager {
     this.x = Math.max(this.size * 0.5 + 4, this.buttonX);
     this.y = this.buttonY;
     this.bobOffset = 0;
+    this.lastX = this.x;
+    this.velX = 0;
+    this.tilt = 0;
   }
 
   // ── Dragging ───────────────────────────────────────────────────────────────
@@ -217,6 +228,13 @@ export class HelicopterManager {
     if (this.state !== 'active') return;
 
     this.lifeTimer += dt;
+    if (dt > 0) {
+      // Smoothed horizontal speed → pitch. Settles back level when hovering.
+      this.velX = smoothToward(this.velX, (this.x - this.lastX) / dt, 0.12, dt);
+      this.lastX = this.x;
+      const want = Math.max(-HELICOPTER_MAX_TILT, Math.min(HELICOPTER_MAX_TILT, this.velX * HELICOPTER_TILT_PER_SPEED));
+      this.tilt = smoothToward(this.tilt, want, 0.18, dt);
+    }
     this.bobOffset = Math.sin(this.animTime * HELICOPTER_BOB_FREQUENCY * Math.PI * 2) * HELICOPTER_BOB_AMPLITUDE;
 
     // Fire at the nearest poppable target that is within range.
@@ -336,6 +354,8 @@ export class HelicopterManager {
     this.darts = [];
     this.grabbedBy = null;
     this.bobOffset = 0;
+    this.tilt = 0;
+    this.velX = 0;
   }
 
   reset(): void {

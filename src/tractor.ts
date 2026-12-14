@@ -5,13 +5,14 @@ import {
   TRACTOR_MIN_SIZE,
   TRACTOR_FADE_DURATION,
   TRACTOR_SPEED,
-  TRACTOR_WHEEL_SPIN,
+  TRACTOR_ACCEL,
   TRACTOR_EDGE_MARGIN,
   TRACTOR_TRAILER_GAP_RATIO,
   TRACTOR_TRAILER_LENGTH_RATIO,
   TRACTOR_CAPACITY,
   TRACTOR_PROCESS_INTERVAL,
 } from './constants';
+import { arrive1D } from './motion';
 import { vehicleButtonRadius, vehicleButtonX, vehicleButtonY } from './buttonLayout';
 
 export type TractorState = 'idle' | 'active' | 'cooldown';
@@ -57,7 +58,8 @@ export class TractorManager {
   // always faces right; `dir` is just the velocity sign (and spins the wheels).
   x: number = 0;
   dir: number = 1;
-  wheelPhase: number = 0; // animates the rolling wheels
+  wheelPhase: number = 0; // distance the wheels have rolled (CSS px, signed)
+  private vel: number = 0;
 
   private animTime: number = 0;
   private lifeTimer: number = 0;
@@ -188,6 +190,7 @@ export class TractorManager {
     this.lifeTimer = 0;
     this.loaded = [];
     this.dir = 1;
+    this.vel = 0;
     // Roll on from the left, far enough in that the whole trailer is on-screen.
     this.x = this.bandLeft;
     this.clampToBand();
@@ -217,7 +220,6 @@ export class TractorManager {
     if (this.state !== 'active') return;
 
     this.lifeTimer += dt;
-    this.wheelPhase += this.dir * TRACTOR_WHEEL_SPIN * dt;
 
     this.drive(dt);
     this.dropPoppedCargo();
@@ -232,23 +234,24 @@ export class TractorManager {
     }
   }
 
-  // Trundle along the floor, reversing when an end of the rig reaches a wall.
+  // Trundle along the floor: pull away gently, ease off as an end of the rig
+  // nears a wall, stop, then set off the other way.
   private drive(dt: number): void {
-    this.x += this.dir * TRACTOR_SPEED * dt;
     const left = this.bandLeft;
     const right = this.bandRight;
+    const x0 = this.x;
     if (right <= left) {
       // Rig wider than the viewport — park it centred rather than jitter.
       this.x = (left + right) / 2;
-      return;
+      this.vel = 0;
+    } else {
+      const goal = this.dir > 0 ? right : left;
+      const m = arrive1D(this.x, this.vel, goal, TRACTOR_SPEED, TRACTOR_ACCEL, dt);
+      this.x = Math.max(left, Math.min(right, m.pos));
+      this.vel = this.x === m.pos ? m.vel : 0;
+      if (this.x === goal && this.vel === 0) this.dir = -this.dir;
     }
-    if (this.x >= right) {
-      this.x = right;
-      this.dir = -1;
-    } else if (this.x <= left) {
-      this.x = left;
-      this.dir = 1;
-    }
+    this.wheelPhase += this.x - x0;
   }
 
   // Drop any cargo that has popped (hitTest fails once it leaves floating), so

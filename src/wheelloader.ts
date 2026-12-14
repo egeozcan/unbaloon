@@ -1,3 +1,4 @@
+import { arrive1D } from './motion';
 import {
   WHEELLOADER_LIFETIME,
   WHEELLOADER_COOLDOWN,
@@ -5,6 +6,7 @@ import {
   WHEELLOADER_SIZE_RATIO,
   WHEELLOADER_MIN_SIZE,
   WHEELLOADER_DRIVE_SPEED,
+  WHEELLOADER_DRIVE_ACCEL,
   WHEELLOADER_GROUND_LOCAL,
   WHEELLOADER_BODY_HALF_RATIO,
   WHEELLOADER_BUCKET_DX,
@@ -62,7 +64,8 @@ export class WheelLoaderManager {
 
   // Body centre x (chases its shove position). wheelPhase animates the rolling wheels.
   x: number = 0;
-  wheelPhase: number = 0;
+  wheelPhase: number = 0; // distance the wheels have rolled (CSS px, signed)
+  private driveVel = 0;
   // Which way the loader faces (its bucket end): +1 right, -1 left. Matches the shove
   // direction while working; the renderer mirrors the body by it.
   facing: number = 1;
@@ -183,6 +186,7 @@ export class WheelLoaderManager {
     this.held = null;
     this.shoving = false;
     this.facing = 1;
+    this.driveVel = 0;
     this.x = this.clampX(this.screenWidth / 2); // roll on near the centre, then seek
   }
 
@@ -269,12 +273,11 @@ export class WheelLoaderManager {
 
   // Trundle the body toward a goal x, spinning the wheels by the distance moved.
   private drive(goalX: number, dt: number): void {
-    const goal = this.clampX(goalX);
-    const dx = goal - this.x;
-    const step = WHEELLOADER_DRIVE_SPEED * dt;
-    const moved = Math.abs(dx) <= step ? dx : Math.sign(dx) * step;
-    this.x += moved;
-    this.wheelPhase += moved * 0.09;
+    const m = arrive1D(this.x, this.driveVel, this.clampX(goalX), WHEELLOADER_DRIVE_SPEED, WHEELLOADER_DRIVE_ACCEL, dt);
+    const x = this.clampX(m.pos); // never coast past a wall (e.g. after a shrinking resize)
+    this.wheelPhase += x - this.x;
+    this.x = x;
+    this.driveVel = x === m.pos ? m.vel : 0;
   }
 
   // Choose the balloon to shove and which way. Picks the nearest catchable, still-free,

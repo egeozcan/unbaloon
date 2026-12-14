@@ -1258,17 +1258,18 @@ export class Renderer {
   }
 
   drawHelicopter(heli: HelicopterManager): void {
-    this.drawHelicopterShape(heli.x, heli.displayY, heli.size, heli.rotorAngle, heli.alpha);
+    this.drawHelicopterShape(heli.x, heli.displayY, heli.size, heli.rotorAngle, heli.alpha, heli.tilt);
   }
 
   // Side-view helicopter: nose to the right, tail to the left.
-  private drawHelicopterShape(cx: number, cy: number, size: number, rotorAngle: number, alpha: number): void {
+  private drawHelicopterShape(cx: number, cy: number, size: number, rotorAngle: number, alpha: number, tilt = 0): void {
     if (alpha <= 0) return;
     const ctx = this.ctx;
     const s = size;
     ctx.save();
     ctx.globalAlpha = alpha;
     ctx.translate(cx, cy);
+    if (tilt !== 0) ctx.rotate(tilt);
 
     // Tail boom with a shaded underside.
     ctx.fillStyle = HELICOPTER_BODY_COLOR;
@@ -1288,20 +1289,30 @@ export class Renderer {
     ctx.closePath();
     ctx.fill();
 
-    // Tail fin (vertical stabiliser) with an accent tip.
+    // Tail fin (vertical stabiliser): a swept fin rising off the boom end, with
+    // an accent band across its tip.
+    const finPath = (): void => {
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.35, -s * 0.04);
+      ctx.lineTo(-s * 0.435, -s * 0.165);
+      ctx.quadraticCurveTo(-s * 0.45, -s * 0.185, -s * 0.475, -s * 0.18);
+      ctx.lineTo(-s * 0.5, -s * 0.17);
+      ctx.lineTo(-s * 0.48, -s * 0.02);
+      ctx.closePath();
+    };
+    ctx.fillStyle = HELICOPTER_BODY_COLOR;
+    finPath();
+    ctx.fill();
+    ctx.save();
+    finPath();
+    ctx.clip();
+    ctx.fillStyle = HELICOPTER_ACCENT_COLOR;
+    ctx.fillRect(-s * 0.52, -s * 0.2, s * 0.2, s * 0.055);
+    ctx.restore();
+    // Rounded cap on the boom end.
     ctx.fillStyle = HELICOPTER_BODY_COLOR;
     ctx.beginPath();
-    ctx.moveTo(-s * 0.4, -s * 0.02);
-    ctx.lineTo(-s * 0.5, -s * 0.15);
-    ctx.lineTo(-s * 0.42, s * 0.04);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = HELICOPTER_ACCENT_COLOR;
-    ctx.beginPath();
-    ctx.moveTo(-s * 0.455, -s * 0.09);
-    ctx.lineTo(-s * 0.5, -s * 0.15);
-    ctx.lineTo(-s * 0.475, -s * 0.045);
-    ctx.closePath();
+    ctx.arc(-s * 0.46, s * 0.005, s * 0.035, Math.PI * 0.5, Math.PI * 1.5);
     ctx.fill();
 
     // Skids
@@ -1338,7 +1349,7 @@ export class Renderer {
     ctx.lineCap = 'round';
     ctx.beginPath();
     ctx.moveTo(s * 0.02, s * 0.026);
-    ctx.lineTo(-s * 0.44, s * 0.0);
+    ctx.lineTo(-s * 0.4, s * 0.003);
     ctx.stroke();
 
     // Cockpit window with a glare glint.
@@ -1405,21 +1416,26 @@ export class Renderer {
     ctx.fill();
     ctx.restore();
 
-    // Tail rotor (spinning disc, seen face-on from the side)
+    // Tail rotor (spinning disc, seen face-on from the side), hubbed on the fin.
     ctx.save();
-    ctx.translate(-s * 0.47, s * 0.0);
+    ctx.translate(-s * 0.465, -s * 0.085);
+    const tr = s * 0.07;
     ctx.globalAlpha = alpha * 0.25;
     ctx.fillStyle = HELICOPTER_ROTOR_COLOR;
     ctx.beginPath();
-    ctx.arc(0, 0, s * 0.08, 0, Math.PI * 2);
+    ctx.arc(0, 0, tr, 0, Math.PI * 2);
     ctx.fill();
     ctx.globalAlpha = alpha;
     ctx.strokeStyle = HELICOPTER_ROTOR_COLOR;
-    ctx.lineWidth = Math.max(1.5, s * 0.02);
+    ctx.lineWidth = Math.max(1.5, s * 0.018);
     ctx.beginPath();
-    ctx.moveTo(-Math.cos(rotorAngle) * s * 0.08, -Math.sin(rotorAngle) * s * 0.08);
-    ctx.lineTo(Math.cos(rotorAngle) * s * 0.08, Math.sin(rotorAngle) * s * 0.08);
+    ctx.moveTo(-Math.cos(rotorAngle) * tr, -Math.sin(rotorAngle) * tr);
+    ctx.lineTo(Math.cos(rotorAngle) * tr, Math.sin(rotorAngle) * tr);
     ctx.stroke();
+    ctx.fillStyle = '#4A5163';
+    ctx.beginPath();
+    ctx.arc(0, 0, s * 0.016, 0, Math.PI * 2);
+    ctx.fill();
     ctx.restore();
 
     ctx.restore();
@@ -1544,7 +1560,9 @@ export class Renderer {
   }
 
   drawPlane(plane: PlaneManager): void {
-    this.drawPlaneShape(plane.x, plane.y, plane.size, plane.heading, plane.propAngle, plane.alpha);
+    this.drawPlaneShape(
+      plane.x, plane.y, plane.size, plane.heading, plane.propAngle, plane.alpha, DEFAULT_PLANE_PALETTE, plane.roll,
+    );
   }
 
   // Side-view plane drawn nose-to-the-right, then rotated to its heading. When it
@@ -1557,6 +1575,7 @@ export class Renderer {
     propAngle: number,
     alpha: number,
     palette: PlanePalette = DEFAULT_PLANE_PALETTE,
+    roll: number = Math.cos(heading) < 0 ? -1 : 1,
   ): void {
     if (alpha <= 0) return;
     const ctx = this.ctx;
@@ -1565,7 +1584,9 @@ export class Renderer {
     ctx.globalAlpha = alpha;
     ctx.translate(cx, cy);
     ctx.rotate(heading);
-    if (Math.cos(heading) < 0) ctx.scale(1, -1); // keep upright when facing left
+    // Roll: ±1 keeps it upright facing right/left; in between it rolls through
+    // edge-on (never fully flat, so it doesn't vanish).
+    ctx.scale(1, planeRollScale(roll));
 
     const lw = Math.max(1.5, s * 0.012);
 
@@ -1583,16 +1604,6 @@ export class Renderer {
     ctx.moveTo(-s * 0.395, -s * 0.255);
     ctx.lineTo(-s * 0.435, -s * 0.295);
     ctx.quadraticCurveTo(-s * 0.45, -s * 0.225, -s * 0.40, -s * 0.18);
-    ctx.closePath();
-    ctx.fill();
-
-    // Horizontal tailplane.
-    ctx.fillStyle = palette.wing;
-    ctx.beginPath();
-    ctx.moveTo(-s * 0.30, -s * 0.02);
-    ctx.lineTo(-s * 0.49, -s * 0.075);
-    ctx.quadraticCurveTo(-s * 0.52, -s * 0.05, -s * 0.49, -s * 0.02);
-    ctx.lineTo(-s * 0.32, s * 0.01);
     ctx.closePath();
     ctx.fill();
 
@@ -1627,12 +1638,22 @@ export class Renderer {
     ctx.quadraticCurveTo(-s * 0.24, s * 0.235, -s * 0.16, s * 0.10);
     ctx.closePath();
     ctx.fill();
-    ctx.fillStyle = palette.body;
+    // Lit leading edge so the slab reads as a wing, not a flap of fuselage.
+    ctx.strokeStyle = this.shadeColor(palette.body, 0.25);
+    ctx.lineWidth = Math.max(1, s * 0.014);
+    ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.moveTo(s * 0.10, s * 0.085);
-    ctx.lineTo(s * 0.05, s * 0.155);
-    ctx.lineTo(-s * 0.16, s * 0.135);
-    ctx.lineTo(-s * 0.16, s * 0.10);
+    ctx.moveTo(s * 0.085, s * 0.115);
+    ctx.lineTo(s * 0.025, s * 0.235);
+    ctx.stroke();
+
+    // Horizontal tailplane: the near-side stabiliser, a small swept slab under the fin.
+    ctx.fillStyle = palette.wing;
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.27, s * 0.025);
+    ctx.lineTo(-s * 0.44, s * 0.005);
+    ctx.quadraticCurveTo(-s * 0.49, s * 0.01, -s * 0.47, s * 0.045);
+    ctx.lineTo(-s * 0.30, s * 0.06);
     ctx.closePath();
     ctx.fill();
 
@@ -1641,8 +1662,8 @@ export class Renderer {
     ctx.lineWidth = Math.max(2, s * 0.03);
     ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.moveTo(s * 0.31, -s * 0.04);
-    ctx.quadraticCurveTo(-s * 0.04, -s * 0.02, -s * 0.36, -s * 0.02);
+    ctx.moveTo(s * 0.33, -s * 0.015);
+    ctx.quadraticCurveTo(-s * 0.04, -s * 0.0, -s * 0.36, -s * 0.012);
     ctx.stroke();
 
     // Cockpit canopy: two cheerful windows on the nose shoulder.
@@ -1768,8 +1789,9 @@ export class Renderer {
 
   // Shared toy tyre used by every wheeled vehicle: dark rubber with tread lugs
   // riding the rim, a coloured hub with a bright ring, rotating spokes, and a
-  // centre cap with a glint. `phase` drives the spin (pass facing * wheelPhase
-  // when the rig is mirrored so treads still roll the right way).
+  // centre cap with a glint. `phase` is the distance rolled in px (pass
+  // facing * wheelPhase when the rig is mirrored so treads still roll the right
+  // way); the wheel turns by distance / radius, so it never skids.
   private drawToyWheel(
     wx: number,
     wy: number,
@@ -1780,6 +1802,7 @@ export class Renderer {
     detail: string,
   ): void {
     const ctx = this.ctx;
+    const spin = phase / Math.max(1, wr);
     // Tyre.
     ctx.fillStyle = tire;
     ctx.beginPath();
@@ -1788,7 +1811,7 @@ export class Renderer {
     // Tread lugs around the rim.
     ctx.fillStyle = detail;
     for (let a = 0; a < 8; a++) {
-      const ang = (Math.PI * 2 * a) / 8 + phase * 0.5;
+      const ang = (Math.PI * 2 * a) / 8 + spin;
       const tx = wx + Math.cos(ang) * wr * 0.97;
       const ty = wy + Math.sin(ang) * wr * 0.97;
       ctx.beginPath();
@@ -1810,7 +1833,7 @@ export class Renderer {
     ctx.lineWidth = Math.max(1.5, wr * 0.095);
     ctx.lineCap = 'round';
     for (let k = 0; k < 5; k++) {
-      const a = phase + (k * Math.PI * 2) / 5;
+      const a = spin + (k * Math.PI * 2) / 5;
       ctx.beginPath();
       ctx.moveTo(wx, wy);
       ctx.lineTo(wx + Math.cos(a) * wr * 0.51, wy + Math.sin(a) * wr * 0.51);
@@ -1829,6 +1852,7 @@ export class Renderer {
 
   // Shared track sprocket used by the crawler vehicles (bulldozer, excavator):
   // a dark roller with rotating spokes, a body-coloured hub and a glint.
+  // `phase` is the distance the track has rolled (px).
   private drawSprocketWheel(
     wx: number,
     wy: number,
@@ -1859,7 +1883,7 @@ export class Renderer {
     ctx.fill();
     ctx.fillStyle = spoke;
     for (let k = 0; k < 3; k++) {
-      const a = phase + (k * Math.PI * 2) / 3;
+      const a = phase / Math.max(1, wr) + (k * Math.PI * 2) / 3;
       ctx.beginPath();
       ctx.arc(wx + Math.cos(a) * wr * 0.3, wy + Math.sin(a) * wr * 0.3, Math.max(0.8, wr * 0.08), 0, Math.PI * 2);
       ctx.fill();
@@ -1912,9 +1936,12 @@ export class Renderer {
     ctx.lineWidth = Math.max(1.5, s * 0.02);
     ctx.lineCap = 'butt';
     const lugSpan = trackR - trackL;
+    // The bottom run is planted on the ground, so relative to the body it slides
+    // backward by exactly the distance driven.
+    const lugGap = lugSpan / 7;
+    const lugOff = (((-trackPhase % lugGap) + lugGap) % lugGap);
     for (let i = 0; i < 7; i++) {
-      const frac = ((i + (trackPhase * 0.16) % 1) % 7) / 7;
-      const lx = trackL + frac * lugSpan;
+      const lx = trackL + ((i * lugGap + lugOff) % lugSpan);
       ctx.beginPath();
       ctx.moveTo(lx, trackBot - s * 0.01);
       ctx.lineTo(lx, trackBot - s * 0.05);
@@ -1990,7 +2017,7 @@ export class Renderer {
     ctx.fillRect(0.045 * s, -0.225 * s, 0.055 * s, 0.025 * s);
 
     // ── Push arm + blade (front) ──
-    const jit = crushing ? Math.sin(trackPhase * 6) * s * 0.02 : 0;
+    const jit = crushing ? Math.sin(performance.now() / 25) * s * 0.02 : 0;
     // Arm from the chassis out to the blade.
     ctx.strokeStyle = BULLDOZER_BLADE_DARK;
     ctx.lineWidth = Math.max(2, s * 0.05);
@@ -2002,32 +2029,54 @@ export class Renderer {
 
     ctx.save();
     ctx.translate(jit, 0);
-    // Steel blade plate, concave toward the front (right).
+    // Steel moldboard, side profile: a straight back plate and a concave front
+    // face that curls forward into a rolled top lip, ending at a cutting edge
+    // level with the track bottom.
+    const blade = (): void => {
+      ctx.beginPath();
+      ctx.moveTo(0.30 * s, -0.06 * s);
+      ctx.lineTo(0.43 * s, -0.085 * s);
+      ctx.quadraticCurveTo(0.33 * s, 0.13 * s, 0.44 * s, 0.345 * s);
+      ctx.lineTo(0.30 * s, 0.345 * s);
+      ctx.quadraticCurveTo(0.275 * s, 0.14 * s, 0.30 * s, -0.06 * s);
+      ctx.closePath();
+    };
     ctx.fillStyle = BULLDOZER_BLADE_COLOR;
+    blade();
+    ctx.fill();
+    // Shade the back half so the curved front face reads as the lit side.
+    ctx.save();
+    blade();
+    ctx.clip();
+    ctx.fillStyle = BULLDOZER_BLADE_DARK;
+    ctx.globalAlpha *= 0.45;
     ctx.beginPath();
-    ctx.moveTo(0.30 * s, -0.08 * s);
-    ctx.quadraticCurveTo(0.47 * s, -0.02 * s, 0.45 * s, 0.16 * s);
-    ctx.quadraticCurveTo(0.44 * s, 0.30 * s, 0.34 * s, 0.37 * s);
-    ctx.lineTo(0.28 * s, 0.35 * s);
-    ctx.quadraticCurveTo(0.355 * s, 0.16 * s, 0.30 * s, -0.08 * s);
+    ctx.moveTo(0.26 * s, -0.1 * s);
+    ctx.lineTo(0.33 * s, -0.1 * s);
+    ctx.quadraticCurveTo(0.30 * s, 0.14 * s, 0.33 * s, 0.36 * s);
+    ctx.lineTo(0.26 * s, 0.36 * s);
     ctx.closePath();
     ctx.fill();
-    // Top rolled edge.
+    ctx.restore();
+    // Concave face edge.
+    ctx.strokeStyle = BULLDOZER_BLADE_DARK;
+    ctx.lineWidth = Math.max(1, s * 0.012);
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(0.43 * s, -0.085 * s);
+    ctx.quadraticCurveTo(0.33 * s, 0.13 * s, 0.44 * s, 0.345 * s);
+    ctx.stroke();
+    // Rolled top lip.
     ctx.fillStyle = BULLDOZER_BLADE_DARK;
     ctx.beginPath();
-    ctx.moveTo(0.30 * s, -0.08 * s);
-    ctx.quadraticCurveTo(0.47 * s, -0.02 * s, 0.45 * s, 0.16 * s);
-    ctx.lineTo(0.425 * s, 0.16 * s);
-    ctx.quadraticCurveTo(0.445 * s, -0.01 * s, 0.295 * s, -0.055 * s);
-    ctx.closePath();
+    ctx.arc(0.42 * s, -0.075 * s, 0.028 * s, 0, Math.PI * 2);
     ctx.fill();
-    // Cutting edge at the bottom.
-    ctx.fillStyle = BULLDOZER_BLADE_DARK;
+    // Hardened cutting edge along the bottom.
     ctx.beginPath();
-    ctx.moveTo(0.34 * s, 0.37 * s);
-    ctx.lineTo(0.28 * s, 0.35 * s);
-    ctx.lineTo(0.30 * s, 0.305 * s);
-    ctx.lineTo(0.365 * s, 0.325 * s);
+    ctx.moveTo(0.30 * s, 0.31 * s);
+    ctx.lineTo(0.415 * s, 0.31 * s);
+    ctx.lineTo(0.445 * s, 0.345 * s);
+    ctx.lineTo(0.30 * s, 0.345 * s);
     ctx.closePath();
     ctx.fill();
     ctx.restore();
@@ -2104,14 +2153,14 @@ export class Renderer {
     ctx.globalAlpha = alpha;
     ctx.translate(cx, cy);
 
-    // Wheels first so the body overlaps their tops (they peek out the bottom).
-    this.drawTractorWheel(rwX, rwY, rwR, wheelPhase);
-    this.drawTractorWheel(fwX, fwY, fwR, wheelPhase);
-
-    // Chassis bar linking the axles.
+    // Chassis bar linking the axles (behind the wheels, so it never hides a hub).
     ctx.fillStyle = greenDark;
     this.roundedRectPath(-0.14 * s, 0.10 * s, 0.50 * s, 0.09 * s, 0.03 * s);
     ctx.fill();
+
+    // Front wheel sits under the hood; the big rear wheel is drawn later, in front
+    // of the cab, the way a tractor's outboard drive wheel reads from the side.
+    this.drawTractorWheel(fwX, fwY, fwR, wheelPhase);
 
     // Engine hood (front), with a top sheen and a lower shade for roundness.
     ctx.fillStyle = green;
@@ -2141,10 +2190,10 @@ export class Renderer {
     ctx.fillStyle = TRACTOR_CAB_COLOR;
     ctx.beginPath();
     ctx.moveTo(-0.34 * s, 0.10 * s);
-    ctx.lineTo(-0.34 * s, -0.25 * s);
-    ctx.quadraticCurveTo(-0.34 * s, -0.34 * s, -0.25 * s, -0.34 * s);
-    ctx.lineTo(-0.06 * s, -0.34 * s);
-    ctx.quadraticCurveTo(0.03 * s, -0.33 * s, 0.05 * s, -0.18 * s);
+    ctx.lineTo(-0.34 * s, -0.31 * s);
+    ctx.quadraticCurveTo(-0.34 * s, -0.40 * s, -0.25 * s, -0.40 * s);
+    ctx.lineTo(-0.06 * s, -0.40 * s);
+    ctx.quadraticCurveTo(0.03 * s, -0.39 * s, 0.05 * s, -0.24 * s);
     ctx.lineTo(0.07 * s, 0.04 * s);
     ctx.lineTo(0.0 * s, 0.10 * s);
     ctx.closePath();
@@ -2153,19 +2202,19 @@ export class Renderer {
     // Window (framed light-blue glass) with a slanted windshield and a glint.
     ctx.fillStyle = TRACTOR_WINDOW_COLOR;
     ctx.beginPath();
-    ctx.moveTo(-0.30 * s, -0.27 * s);
-    ctx.lineTo(-0.07 * s, -0.27 * s);
-    ctx.quadraticCurveTo(0.0 * s, -0.26 * s, 0.02 * s, -0.12 * s);
-    ctx.lineTo(0.025 * s, -0.04 * s);
-    ctx.lineTo(-0.30 * s, -0.04 * s);
+    ctx.moveTo(-0.30 * s, -0.34 * s);
+    ctx.lineTo(-0.07 * s, -0.34 * s);
+    ctx.quadraticCurveTo(0.0 * s, -0.33 * s, 0.022 * s, -0.20 * s);
+    ctx.lineTo(0.027 * s, -0.17 * s);
+    ctx.lineTo(-0.30 * s, -0.17 * s);
     ctx.closePath();
     ctx.fill();
     ctx.fillStyle = 'rgba(255, 255, 255, 0.32)';
     ctx.beginPath();
-    ctx.moveTo(-0.25 * s, -0.25 * s);
-    ctx.lineTo(-0.18 * s, -0.25 * s);
-    ctx.lineTo(-0.26 * s, -0.06 * s);
-    ctx.lineTo(-0.30 * s, -0.06 * s);
+    ctx.moveTo(-0.25 * s, -0.32 * s);
+    ctx.lineTo(-0.18 * s, -0.32 * s);
+    ctx.lineTo(-0.245 * s, -0.19 * s);
+    ctx.lineTo(-0.29 * s, -0.19 * s);
     ctx.closePath();
     ctx.fill();
     // Window divider post.
@@ -2173,15 +2222,29 @@ export class Renderer {
     ctx.lineWidth = Math.max(1.5, s * 0.02);
     ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.moveTo(-0.12 * s, -0.27 * s);
-    ctx.lineTo(-0.12 * s, -0.04 * s);
+    ctx.moveTo(-0.12 * s, -0.34 * s);
+    ctx.lineTo(-0.12 * s, -0.17 * s);
     ctx.stroke();
 
     // Exhaust stack with a flared cap, rising past the cab roof.
     ctx.fillStyle = TRACTOR_DETAIL_COLOR;
-    ctx.fillRect(0.085 * s, -0.36 * s, 0.03 * s, 0.32 * s);
-    this.roundedRectPath(0.073 * s, -0.39 * s, 0.054 * s, 0.034 * s, 0.012 * s);
+    ctx.fillRect(0.085 * s, -0.43 * s, 0.03 * s, 0.39 * s);
+    this.roundedRectPath(0.073 * s, -0.46 * s, 0.054 * s, 0.034 * s, 0.012 * s);
     ctx.fill();
+
+    // Big rear drive wheel in front of the cab, under a rounded fender.
+    this.drawTractorWheel(rwX, rwY, rwR, wheelPhase);
+    ctx.strokeStyle = greenDark;
+    ctx.lineWidth = 0.06 * s;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(rwX, rwY, rwR + 0.025 * s, Math.PI * 1.1, Math.PI * 1.9);
+    ctx.stroke();
+    ctx.strokeStyle = green;
+    ctx.lineWidth = 0.035 * s;
+    ctx.beginPath();
+    ctx.arc(rwX, rwY, rwR + 0.03 * s, Math.PI * 1.1, Math.PI * 1.9);
+    ctx.stroke();
 
     ctx.restore();
   }
@@ -2618,13 +2681,13 @@ export class Renderer {
     ctx.lineWidth = Math.max(1.5, s * 0.02);
     ctx.lineCap = 'butt';
     const span = right - left;
-    // Normalise the scroll offset into [0, 1): driving left makes trackPhase
-    // negative, and a raw `% 1` would keep the sign and push the first lug past the
-    // left cap.
-    const off = (((phase * 0.16) % 1) + 1) % 1;
+    // The bottom run is planted on the ground: relative to the body it slides
+    // backward by the distance driven. Normalised into [0, gap) so a negative
+    // phase (driving left) never pushes a lug past the caps.
+    const gap = span / 8;
+    const off = (((-phase % gap) + gap) % gap);
     for (let i = 0; i < 8; i++) {
-      const frac = ((i + off) % 8) / 8;
-      const lx = left + frac * span;
+      const lx = left + ((i * gap + off) % span);
       ctx.beginPath();
       ctx.moveTo(lx, bot - s * 0.01);
       ctx.lineTo(lx, bot - s * 0.05);
@@ -2854,18 +2917,24 @@ export class Renderer {
 
   // The steel scoop at the stick tip — opens downward to bite a balloon from above,
   // tilting toward the stick for a natural wrist and curling in on each chomp.
-  private drawExcavatorBucket(s: number, bx: number, by: number, bucketAngle: number, chompPulse: number): void {
+  private drawExcavatorBucket(
+    s: number, bx: number, by: number, bucketAngle: number, chompPulse: number,
+    body: string = EXCAVATOR_BUCKET_COLOR, dark: string = EXCAVATOR_BUCKET_DARK,
+  ): void {
     const ctx = this.ctx;
     const w = 0.34 * s;
     const h = 0.32 * s;
-    const tilt = (bucketAngle - Math.PI / 2) * 0.3 - 0.3 * chompPulse;
+    // Stick direction relative to straight down, wrapped to (-π, π] so a stick
+    // pointing left tilts the same whether atan2 reported +π or -π.
+    const rel = Math.atan2(Math.sin(bucketAngle - Math.PI / 2), Math.cos(bucketAngle - Math.PI / 2));
+    const tilt = rel * 0.3 - 0.3 * chompPulse;
 
     ctx.save();
     ctx.translate(bx, by);
     ctx.rotate(tilt);
 
     // Scoop body, opening downward.
-    ctx.fillStyle = EXCAVATOR_BUCKET_COLOR;
+    ctx.fillStyle = body;
     ctx.beginPath();
     ctx.moveTo(-w * 0.5, -h * 0.08);
     ctx.quadraticCurveTo(-w * 0.62, h * 0.45, -w * 0.18, h * 0.62);
@@ -2875,7 +2944,7 @@ export class Renderer {
     ctx.fill();
 
     // Curved side shading for depth.
-    ctx.fillStyle = EXCAVATOR_BUCKET_DARK;
+    ctx.fillStyle = dark;
     ctx.beginPath();
     ctx.moveTo(-w * 0.5, -h * 0.08);
     ctx.quadraticCurveTo(-w * 0.62, h * 0.45, -w * 0.18, h * 0.62);
@@ -2903,7 +2972,7 @@ export class Renderer {
     ctx.stroke();
 
     // Hinge plate at the top where the stick attaches, with bolts.
-    ctx.fillStyle = EXCAVATOR_BUCKET_DARK;
+    ctx.fillStyle = dark;
     this.roundedRectPath(-w * 0.5, -h * 0.26, w, h * 0.2, h * 0.05);
     ctx.fill();
     ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
@@ -2923,7 +2992,7 @@ export class Renderer {
     // Steel-capped teeth along the bottom lip.
     for (let i = -1; i <= 1; i++) {
       const tx = i * w * 0.27;
-      ctx.fillStyle = EXCAVATOR_BUCKET_DARK;
+      ctx.fillStyle = dark;
       ctx.beginPath();
       ctx.moveTo(tx - w * 0.07, h * 0.6);
       ctx.lineTo(tx + w * 0.07, h * 0.6);
@@ -3046,15 +3115,15 @@ export class Renderer {
     ctx.save();
     ctx.translate(cx, cy);
 
-    // Wheels first so the body overlaps their tops.
-    this.drawFiretruckWheel(rwX, wY, wR, wheelPhase);
-    this.drawFiretruckWheel(fwX, wY, wR, wheelPhase);
-
     // Dark chassis bridging the wheels at the axle line — sits low so it shows below
-    // the body belly (which bottoms at the wheel-centre line), filling the undercarriage.
+    // the body belly between the wheels. Drawn first so it never covers a hub.
     ctx.fillStyle = FIRETRUCK_DETAIL_COLOR;
     this.roundedRectPath(-0.28 * s, 0.22 * s, 0.58 * s, 0.10 * s, 0.03 * s);
     ctx.fill();
+
+    // Wheels next so the body overlaps their tops.
+    this.drawFiretruckWheel(rwX, wY, wR, wheelPhase);
+    this.drawFiretruckWheel(fwX, wY, wR, wheelPhase);
 
     // Apparatus body (rear/pump section), with a top sheen and a lower shade.
     ctx.fillStyle = red;
@@ -3129,7 +3198,7 @@ export class Renderer {
     ctx.fill();
 
     // Red/blue light bar on the cab roof, alternating glow.
-    const blink = Math.sin(wheelPhase * 3 + performance.now() / 160) > 0;
+    const blink = Math.sin(performance.now() / 160) > 0;
     ctx.fillStyle = '#3A3F52';
     this.roundedRectPath(0.2 * s, -0.15 * s, 0.22 * s, 0.035 * s, 0.012 * s);
     ctx.fill();
@@ -3435,8 +3504,6 @@ export class Renderer {
 
   // The loader body around the origin, facing right: two big tyres, a rear engine hood,
   // an operator cab, and a front frame carrying the lift arms up to a raised bucket.
-  // The loader body around the origin, facing right: two big tyres, a rear engine hood,
-  // an operator cab, and a front frame carrying the lift arms up to a raised bucket.
   private drawWheelLoaderShape(s: number, wheelPhase: number): void {
     const ctx = this.ctx;
     const blue = WHEELLOADER_BODY_COLOR;
@@ -3446,14 +3513,14 @@ export class Renderer {
 
     const rwX = -0.30 * s, fwX = 0.30 * s, wY = 0.26 * s, wR = 0.20 * s;
 
-    // Wheels first so the body overlaps their tops.
-    this.drawWheelLoaderWheel(rwX, wY, wR, wheelPhase);
-    this.drawWheelLoaderWheel(fwX, wY, wR, wheelPhase);
-
-    // Dark chassis bridging the axles.
+    // Dark chassis bridging the axles (behind the tyres so hubs stay visible).
     ctx.fillStyle = detailColor;
     this.roundedRectPath(-0.33 * s, 0.20 * s, 0.66 * s, 0.11 * s, 0.03 * s);
     ctx.fill();
+
+    // Wheels next so the body overlaps their tops.
+    this.drawWheelLoaderWheel(rwX, wY, wR, wheelPhase);
+    this.drawWheelLoaderWheel(fwX, wY, wR, wheelPhase);
 
     // Rear counterweight block
     ctx.fillStyle = detailColor;
@@ -3550,6 +3617,15 @@ export class Renderer {
     ctx.arc(-0.005 * s, -0.29 * s, 0.013 * s, 0, Math.PI * 2);
     ctx.fill();
 
+    // Front mudguard over the wheel: drawn before the frame block, so only its
+    // forward sweep shows, hugging the tyre ahead of the frame.
+    ctx.strokeStyle = detailColor;
+    ctx.lineWidth = 0.03 * s;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.arc(fwX, wY, wR + 0.035 * s, Math.PI * 1.25, Math.PI * 1.97);
+    ctx.stroke();
+
     // Front frame block over the front wheel (carries the lift arms).
     ctx.fillStyle = blue;
     this.roundedRectPath(0.03 * s, -0.02 * s, 0.30 * s, 0.24 * s, 0.05 * s);
@@ -3557,13 +3633,6 @@ export class Renderer {
     ctx.fillStyle = blueDark;
     this.roundedRectPath(0.03 * s, 0.16 * s, 0.30 * s, 0.06 * s, 0.02 * s);
     ctx.fill();
-
-    // Front mudguard over the wheel
-    ctx.strokeStyle = detailColor;
-    ctx.lineWidth = 0.025 * s;
-    ctx.beginPath();
-    ctx.arc(0.30 * s, 0.24 * s, 0.24 * s, Math.PI, 0);
-    ctx.stroke();
 
     // Headlight with a glint and an angled mounting bracket.
     ctx.fillStyle = detailColor;
@@ -3576,15 +3645,6 @@ export class Renderer {
     ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
     ctx.beginPath();
     ctx.arc(0.312 * s, 0.01 * s, 0.011 * s, 0, Math.PI * 2);
-    ctx.fill();
-    
-    // Headlight glow: a soft radial bloom fading out ahead of the lamp.
-    const beam = ctx.createRadialGradient(0.32 * s, 0.02 * s, 0, 0.32 * s, 0.02 * s, 0.22 * s);
-    beam.addColorStop(0, 'rgba(255, 250, 220, 0.45)');
-    beam.addColorStop(1, 'rgba(255, 250, 220, 0)');
-    ctx.fillStyle = beam;
-    ctx.beginPath();
-    ctx.arc(0.32 * s, 0.02 * s, 0.22 * s, 0, Math.PI * 2);
     ctx.fill();
 
     // Lift arms rising forward from the front frame to the raised bucket.
@@ -3797,15 +3857,21 @@ export class Renderer {
     const ctx = this.ctx;
     ctx.save();
     ctx.globalAlpha = jeep.alpha;
-    this.drawJeepRig(jeep.x, jeep.y, jeep.size, jeep.facing, jeep.wheelPhase, jeep.bonkPulse);
+    this.drawJeepRig(jeep.x, jeep.y, jeep.size, jeep.facing, jeep.wheelPhase, jeep.bonkPulse, jeep.vel);
     ctx.restore();
   }
 
-  private drawJeepRig(cx: number, cy: number, s: number, facing: number, wheelPhase: number, bonkPulse: number): void {
+  private drawJeepRig(
+    cx: number, cy: number, s: number, facing: number, wheelPhase: number, bonkPulse: number, speed = 0,
+  ): void {
     const ctx = this.ctx;
     ctx.save();
     ctx.translate(cx, cy);
     ctx.scale(facing >= 0 ? 1 : -1, 1);
+    // Suspension: the body jiggles over the bumps in proportion to its speed
+    // (wheels stay planted). Tied to distance rolled so it settles when parked.
+    const bounce = Math.min(1, Math.abs(speed) / 115);
+    const bob = bounce * s * (0.009 * Math.sin(wheelPhase * 0.11) + 0.005 * Math.sin(wheelPhase * 0.29 + 1.3));
 
     const bodyColor = JEEP_BODY_COLOR;
     const darkBody = JEEP_BODY_DARK;
@@ -3814,21 +3880,8 @@ export class Renderer {
     const wheelColor = JEEP_WHEEL_COLOR;
     const hubColor = JEEP_WHEEL_HUB;
 
-    // 1. Heavy Black Fender Flares (drawn around wheels)
-    ctx.fillStyle = detailColor;
-    ctx.beginPath();
-    ctx.arc(-0.28 * s, 0.20 * s, 0.22 * s, Math.PI, 0);
-    ctx.lineTo(-0.06 * s, 0.14 * s);
-    ctx.lineTo(-0.50 * s, 0.14 * s);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.arc(0.28 * s, 0.20 * s, 0.22 * s, Math.PI, 0);
-    ctx.lineTo(0.50 * s, 0.14 * s);
-    ctx.lineTo(0.06 * s, 0.14 * s);
-    ctx.closePath();
-    ctx.fill();
+    ctx.save();
+    ctx.translate(0, bob);
 
     // 2. Chassis / Underbody & Rocker Step Rails
     ctx.fillStyle = detailColor;
@@ -3870,6 +3923,16 @@ export class Renderer {
     ctx.fillStyle = darkBody;
     this.roundedRectPath(-0.46 * s, 0.08 * s, 0.92 * s, 0.05 * s, 0.02 * s);
     ctx.fill();
+
+    // Heavy black fender flares hugging the top of each wheel.
+    ctx.strokeStyle = detailColor;
+    ctx.lineWidth = 0.05 * s;
+    ctx.lineCap = 'round';
+    for (const wx of [-0.28 * s, 0.28 * s]) {
+      ctx.beginPath();
+      ctx.arc(wx, 0.22 * s, 0.215 * s, Math.PI * 1.08, Math.PI * 1.92);
+      ctx.stroke();
+    }
 
     // 4. Iconic Vertical Front Grille Slots
     ctx.fillStyle = detailColor;
@@ -4052,6 +4115,8 @@ export class Renderer {
     ctx.fill();
     ctx.restore();
 
+    ctx.restore(); // end of the sprung body
+
     // 12. Off-Road Wheels (Front & Rear)
     const effectivePhase = facing * wheelPhase;
     for (const wx of [-0.28 * s, 0.28 * s]) {
@@ -4087,22 +4152,6 @@ export class Renderer {
     const bucketColor = BACKHOE_BUCKET_COLOR;
     const bucketDark = BACKHOE_BUCKET_DARK;
 
-    // 1. Black Fender Flares
-    ctx.fillStyle = darkBody;
-    ctx.beginPath();
-    ctx.arc(-0.30 * s, 0.22 * s, 0.25 * s, Math.PI, 0);
-    ctx.lineTo(-0.04 * s, 0.12 * s);
-    ctx.lineTo(-0.55 * s, 0.12 * s);
-    ctx.closePath();
-    ctx.fill();
-
-    ctx.beginPath();
-    ctx.arc(0.29 * s, 0.22 * s, 0.19 * s, Math.PI, 0);
-    ctx.lineTo(0.48 * s, 0.12 * s);
-    ctx.lineTo(0.08 * s, 0.12 * s);
-    ctx.closePath();
-    ctx.fill();
-
     // 2. Heavy Steel Underbody & Chassis Beam
     ctx.fillStyle = darkBody;
     this.roundedRectPath(-0.50 * s, 0.08 * s, 0.98 * s, 0.14 * s, 0.03 * s);
@@ -4117,20 +4166,23 @@ export class Renderer {
     ctx.fillRect(-0.08 * s, 0.17 * s, 0.12 * s, 0.015 * s);
 
     // 3. Rear Vertical Outrigger Stabilizers
-    ctx.fillStyle = darkBody;
+    // Raised for travel: an angled leg reaching back past the rear tyre, ending
+    // in a ground pad.
+    ctx.strokeStyle = darkBody;
+    ctx.lineWidth = 0.05 * s;
+    ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.moveTo(-0.44 * s, -0.06 * s);
-    ctx.lineTo(-0.52 * s, 0.22 * s);
-    ctx.lineTo(-0.44 * s, 0.22 * s);
-    ctx.lineTo(-0.36 * s, -0.06 * s);
-    ctx.closePath();
-    ctx.fill();
-    this.roundedRectPath(-0.55 * s, 0.20 * s, 0.14 * s, 0.04 * s, 0.01 * s);
+    ctx.moveTo(-0.42 * s, -0.04 * s);
+    ctx.lineTo(-0.58 * s, 0.10 * s);
+    ctx.stroke();
+    ctx.fillStyle = darkBody;
+    this.roundedRectPath(-0.65 * s, 0.10 * s, 0.13 * s, 0.035 * s, 0.012 * s);
     ctx.fill();
 
-    // 4. Rear Swivel Kingpost Vertical Carriage (JCB Chevron Stripes)
+    // 4. Rear Swivel Kingpost Vertical Carriage (JCB Chevron Stripes) — the
+    // digger arm's shoulder pin sits at its top.
     ctx.fillStyle = bodyColor;
-    this.roundedRectPath(-0.44 * s, -0.22 * s, 0.10 * s, 0.32 * s, 0.02 * s);
+    this.roundedRectPath(-0.44 * s, -0.30 * s, 0.10 * s, 0.40 * s, 0.03 * s);
     ctx.fill();
     ctx.fillStyle = darkBody;
     for (let c = 0; c < 3; c++) {
@@ -4168,7 +4220,8 @@ export class Renderer {
     this.roundedRectPath(0.16 * s, -0.41 * s, 0.075 * s, 0.035 * s, 0.01 * s);
     ctx.fill();
     ctx.fillStyle = darkBody;
-    ctx.fillRect(0.20 * s, -0.43 * s, 0.05 * s, 0.02 * s);
+    this.roundedRectPath(0.165 * s, -0.43 * s, 0.065 * s, 0.022 * s, 0.008 * s);
+    ctx.fill();
 
     // 6. High-Visibility Full-Glass Cab
     ctx.fillStyle = cabColor;
@@ -4233,12 +4286,15 @@ export class Renderer {
     ctx.fill();
 
     // 8. Front Loader Arms & Bucket (Dynamic Pose)
-    const isCarrying = backhoe?.carrying ?? false;
+    // loaderLift eases 0 (bucket down) → 1 (raised to hand off), smoothstepped.
+    const rawLift = backhoe?.loaderLift ?? 0;
+    const lift = rawLift * rawLift * (3 - 2 * rawLift);
+    const lerp = (a: number, b: number): number => (a + (b - a) * lift) * s;
 
-    const armEndX = isCarrying ? 0.56 * s : 0.52 * s;
-    const armEndY = isCarrying ? -0.36 * s : 0.04 * s;
-    const bucketTopY = isCarrying ? -0.56 * s : -0.16 * s;
-    const bucketBotY = isCarrying ? -0.30 * s : 0.10 * s;
+    const armEndX = lerp(0.52, 0.56);
+    const armEndY = lerp(0.04, -0.36);
+    const bucketTopY = lerp(-0.16, -0.56);
+    const bucketBotY = lerp(0.10, -0.30);
 
     // Main Triangulated Loader Arm
     ctx.fillStyle = darkBody;
@@ -4273,9 +4329,9 @@ export class Renderer {
 
     // Upper Hydraulic Ram for Front Loader Bucket
     const cylStartX = 0.16 * s;
-    const cylStartY = isCarrying ? -0.04 * s : -0.12 * s;
+    const cylStartY = lerp(-0.12, -0.04);
     const cylEndX = 0.40 * s;
-    const cylEndY = isCarrying ? -0.22 * s : -0.04 * s;
+    const cylEndY = lerp(-0.04, -0.22);
 
     ctx.strokeStyle = darkBody;
     ctx.lineWidth = Math.max(3, s * 0.03);
@@ -4323,19 +4379,15 @@ export class Renderer {
       ctx.fill();
     }
 
-    // 9. Rear Swivel Joint Pin (Where Excavator Arm attaches)
-    ctx.fillStyle = bodyColor;
-    ctx.beginPath();
-    ctx.arc(-0.20 * s, -0.32 * s, 0.06 * s, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = darkBody;
-    ctx.beginPath();
-    ctx.arc(-0.20 * s, -0.32 * s, 0.035 * s, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#E0E8F0';
-    ctx.beginPath();
-    ctx.arc(-0.20 * s, -0.32 * s, 0.015 * s, 0, Math.PI * 2);
-    ctx.fill();
+    // 9. Black fender flares hugging the top of each wheel.
+    ctx.strokeStyle = darkBody;
+    ctx.lineCap = 'round';
+    for (const [fx, fr] of [[-0.30, 0.21], [0.29, 0.16]] as const) {
+      ctx.lineWidth = 0.05 * s;
+      ctx.beginPath();
+      ctx.arc(fx * s, 0.23 * s, (fr + 0.025) * s, Math.PI * 1.08, Math.PI * 1.92);
+      ctx.stroke();
+    }
 
     // 10. Off-Road Wheels: big rear drive wheel, medium front steering wheel.
     this.drawToyWheel(-0.30 * s, 0.23 * s, 0.21 * s, effectivePhase, wheelColor, hubColor, darkBody);
@@ -4374,15 +4426,7 @@ export class Renderer {
     const effectivePhase = facing * wheelPhase;
     const detail = WHEELED_EXCAVATOR_DETAIL_COLOR;
 
-    // Four road wheels (shared toy tyre with silver hubs).
-    for (const wx of [-0.36, -0.12, 0.14, 0.38]) {
-      this.drawToyWheel(
-        wx * s, 0.27 * s, 0.145 * s, effectivePhase,
-        WHEELED_EXCAVATOR_WHEEL_COLOR, WHEELED_EXCAVATOR_WHEEL_HUB, detail,
-      );
-    }
-
-    // Chassis deck over the wheels, with a teal trim line.
+    // Chassis deck, with a teal trim line.
     ctx.fillStyle = detail;
     this.roundedRectPath(-0.48 * s, 0.08 * s, 0.96 * s, 0.15 * s, 0.04 * s);
     ctx.fill();
@@ -4390,18 +4434,50 @@ export class Renderer {
     this.roundedRectPath(-0.46 * s, 0.095 * s, 0.92 * s, 0.03 * s, 0.015 * s);
     ctx.fill();
 
-    // Dozer blade (stabilizer) on the undercarriage front.
-    ctx.fillStyle = detail;
+    // Stabilizer blade on the undercarriage front: push arm + a curved plate.
+    ctx.strokeStyle = detail;
+    ctx.lineWidth = 0.045 * s;
+    ctx.lineCap = 'round';
     ctx.beginPath();
-    ctx.moveTo(0.44 * s, 0.18 * s);
-    ctx.lineTo(0.58 * s, 0.26 * s);
-    ctx.lineTo(0.55 * s, 0.30 * s);
-    ctx.lineTo(0.42 * s, 0.22 * s);
+    ctx.moveTo(0.40 * s, 0.18 * s);
+    ctx.lineTo(0.535 * s, 0.25 * s);
+    ctx.stroke();
+    ctx.fillStyle = WHEELED_EXCAVATOR_BODY_DARK;
+    ctx.beginPath();
+    ctx.moveTo(0.52 * s, 0.15 * s);
+    ctx.lineTo(0.575 * s, 0.15 * s);
+    ctx.quadraticCurveTo(0.55 * s, 0.25 * s, 0.59 * s, 0.36 * s);
+    ctx.lineTo(0.525 * s, 0.36 * s);
+    ctx.quadraticCurveTo(0.50 * s, 0.25 * s, 0.52 * s, 0.15 * s);
     ctx.closePath();
     ctx.fill();
+    ctx.fillStyle = detail;
+    this.roundedRectPath(0.52 * s, 0.335 * s, 0.075 * s, 0.03 * s, 0.01 * s);
+    ctx.fill();
 
+    // Two axles of chunky road tyres under black fender flares.
+    for (const wx of [-0.29 * s, 0.29 * s]) {
+      ctx.strokeStyle = detail;
+      ctx.lineWidth = 0.05 * s;
+      ctx.beginPath();
+      ctx.arc(wx, 0.25 * s, 0.19 * s, Math.PI * 1.08, Math.PI * 1.92);
+      ctx.stroke();
+      this.drawToyWheel(
+        wx, 0.25 * s, 0.165 * s, effectivePhase,
+        WHEELED_EXCAVATOR_WHEEL_COLOR, WHEELED_EXCAVATOR_WHEEL_HUB, detail,
+      );
+    }
+
+    // Slew ring the house turns on (fills the seam when the house leans).
+    ctx.fillStyle = detail;
+    this.roundedRectPath(-0.32 * s, 0.04 * s, 0.64 * s, 0.06 * s, 0.02 * s);
+    ctx.fill();
+
+    // The house leans a touch with the swing, pivoting on the slew ring centre.
     ctx.save();
+    ctx.translate(0, 0.07 * s);
     ctx.rotate((houseAngle + Math.PI / 2) * 0.08);
+    ctx.translate(0, -0.07 * s);
 
     // Exhaust stack rising behind the house.
     ctx.fillStyle = detail;
@@ -4541,31 +4617,8 @@ export class Renderer {
       ctx.fill();
       this.paintPivotPin(jx, jy, jr * s * 0.52);
     }
-    ctx.save();
-    ctx.translate(bx, by);
-    ctx.rotate(bucketAngle + 0.35);
-    const steel = ctx.createLinearGradient(0, -0.1 * s, 0, 0.18 * s);
-    steel.addColorStop(0, this.shadeColor(bucketColor, 0.3));
-    steel.addColorStop(0.5, bucketColor);
-    steel.addColorStop(1, this.shadeColor(bucketColor, -0.3));
-    ctx.fillStyle = steel;
-    ctx.beginPath();
-    ctx.moveTo(-0.17 * s, -0.10 * s);
-    ctx.quadraticCurveTo(-0.19 * s, 0.16 * s, 0.02 * s, 0.18 * s);
-    ctx.lineTo(0.20 * s, 0.10 * s);
-    ctx.lineTo(0.13 * s, -0.10 * s);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = darkColor;
-    for (let i = -1; i <= 1; i++) {
-      ctx.beginPath();
-      ctx.moveTo(i * 0.07 * s, 0.15 * s);
-      ctx.lineTo((i * 0.07 + 0.035) * s, 0.24 * s);
-      ctx.lineTo((i * 0.07 + 0.07) * s, 0.15 * s);
-      ctx.closePath();
-      ctx.fill();
-    }
-    ctx.restore();
+    // Same steel scoop as the tracked excavator, in this rig's bucket colour.
+    this.drawExcavatorBucket(s, bx, by, bucketAngle, 0, bucketColor, this.shadeColor(bucketColor, -0.25));
   }
 
   drawPurplePlaneTrail(plane: PurplePlaneManager): void {
@@ -4588,7 +4641,7 @@ export class Renderer {
 
   drawPurplePlane(plane: PurplePlaneManager): void {
     this.drawPlaneShape(
-      plane.x, plane.y, plane.size, plane.heading, plane.propAngle, plane.alpha, PURPLE_PLANE_PALETTE,
+      plane.x, plane.y, plane.size, plane.heading, plane.propAngle, plane.alpha, PURPLE_PLANE_PALETTE, plane.roll,
     );
 
     // Magical stars on the fuselage
@@ -4598,9 +4651,9 @@ export class Renderer {
       ctx.globalAlpha = plane.alpha * 0.8;
       ctx.translate(plane.x, plane.y);
       ctx.rotate(plane.heading);
-      if (Math.cos(plane.heading) < 0) ctx.scale(1, -1);
+      ctx.scale(1, planeRollScale(plane.roll));
       ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-      for (const [sx, sy, sr] of [[-0.10, 0.02, 0.025], [-0.28, 0.06, 0.015], [0.15, -0.06, 0.015]]) {
+      for (const [sx, sy, sr] of [[-0.10, 0.06, 0.025], [-0.26, 0.035, 0.015], [0.20, 0.065, 0.015]]) {
         const ps = plane.size * sr;
         ctx.beginPath();
         ctx.moveTo(plane.size * sx, plane.size * sy - ps);
@@ -4854,4 +4907,11 @@ export class Renderer {
     );
   }
 
+}
+
+// Vertical scale for a plane's roll (-1..1), kept off zero so it stays visible.
+function planeRollScale(roll: number): number {
+  const min = 0.12;
+  if (Math.abs(roll) >= min) return roll;
+  return roll < 0 ? -min : min;
 }

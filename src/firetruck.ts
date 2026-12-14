@@ -1,3 +1,4 @@
+import { arrive1D, arriveAngle } from './motion';
 import {
   FIRETRUCK_LIFETIME,
   FIRETRUCK_COOLDOWN,
@@ -5,6 +6,8 @@ import {
   FIRETRUCK_SIZE_RATIO,
   FIRETRUCK_MIN_SIZE,
   FIRETRUCK_DRIVE_SPEED,
+  FIRETRUCK_DRIVE_ACCEL,
+  FIRETRUCK_AIM_ACCEL,
   FIRETRUCK_GROUND_LOCAL,
   FIRETRUCK_BODY_HALF_RATIO,
   FIRETRUCK_NOZZLE_DX,
@@ -43,7 +46,9 @@ export class FiretruckManager {
 
   // Body centre x (chases its target). wheelPhase animates the rolling wheels.
   x: number = 0;
-  wheelPhase: number = 0;
+  wheelPhase: number = 0; // distance the wheels have rolled (CSS px, signed)
+  private driveVel = 0;
+  private aimVel = 0;
   // Current monitor aim, in screen radians (atan2 convention; -π/2 = straight up).
   // Eased toward the target aim each frame and read by the renderer to orient the
   // cannon and the spray fan.
@@ -175,6 +180,8 @@ export class FiretruckManager {
     this.lifeTimer = 0;
     this.target = null;
     this.aimAngle = -Math.PI / 2; // monitor starts pointing straight up
+    this.driveVel = 0;
+    this.aimVel = 0;
     this.x = this.clampX(this.screenWidth / 2); // roll on near the centre, then seek
   }
 
@@ -219,12 +226,11 @@ export class FiretruckManager {
   // Trundle the body toward a goal x, spinning the wheels by the distance moved (so a
   // truck sitting still keeps its wheels at rest).
   private drive(goalX: number, dt: number): void {
-    const goal = this.clampX(goalX);
-    const dx = goal - this.x;
-    const step = FIRETRUCK_DRIVE_SPEED * dt;
-    const moved = Math.abs(dx) <= step ? dx : Math.sign(dx) * step;
-    this.x += moved;
-    this.wheelPhase += moved * 0.08;
+    const m = arrive1D(this.x, this.driveVel, this.clampX(goalX), FIRETRUCK_DRIVE_SPEED, FIRETRUCK_DRIVE_ACCEL, dt);
+    const x = this.clampX(m.pos); // never coast past a wall (e.g. after a shrinking resize)
+    this.wheelPhase += x - this.x;
+    this.x = x;
+    this.driveVel = x === m.pos ? m.vel : 0;
   }
 
   // The nearest free balloon within the jet's reach and above the nozzle (the truck
@@ -260,15 +266,10 @@ export class FiretruckManager {
   // the monitor returns to straight up.
   private aim(dt: number): void {
     const desired = this.target ? this.clampAim(this.aimToTarget(this.target)) : -Math.PI / 2;
-    const step = FIRETRUCK_AIM_SPEED * dt;
-    let diff = desired - this.aimAngle;
-    // Wrap into (-π, π] so the cannon always swings the short way round.
-    diff = ((diff + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
-    if (Math.abs(diff) <= step) {
-      this.aimAngle = desired;
-    } else {
-      this.aimAngle += Math.sign(diff) * step;
-    }
+    // The heavy monitor swings up to speed and settles on its aim (the short way round).
+    const m = arriveAngle(this.aimAngle, this.aimVel, desired, FIRETRUCK_AIM_SPEED, FIRETRUCK_AIM_ACCEL, dt);
+    this.aimAngle = Math.atan2(Math.sin(m.pos), Math.cos(m.pos));
+    this.aimVel = m.vel;
   }
 
   private aimToTarget(t: SprayTarget): number {

@@ -130,6 +130,8 @@ export const HELICOPTER_FADE_DURATION = 1.2; // seconds it fades out at end of l
 export const HELICOPTER_BOB_AMPLITUDE = 6;   // CSS px gentle hover bob
 export const HELICOPTER_BOB_FREQUENCY = 0.9; // Hz
 export const HELICOPTER_ROTOR_SPEED = 32;    // rad/s (visual spin)
+export const HELICOPTER_MAX_TILT = 0.32;    // rad — nose dips into the direction of travel
+export const HELICOPTER_TILT_PER_SPEED = 0.0006; // rad per (CSS px/s) of horizontal speed
 export const HELICOPTER_GRAB_RADIUS_RATIO = 0.45; // grab hit radius relative to size
 
 export const HELICOPTER_BODY_COLOR = '#3A6EA5';
@@ -171,6 +173,7 @@ export const PLANE_MIN_SIZE = 70;     // CSS px floor so it stays visible
 export const PLANE_FADE_DURATION = 1.2; // seconds it fades out at end of life
 export const PLANE_SPEED = 360;       // CSS px/s — fast strafing speed
 export const PLANE_TURN_RATE = 3.4;   // rad/s — how sharply it can bank/turn around
+export const PLANE_TURN_ACCEL = 9;   // rad/s² — how quickly it rolls into / out of a turn
 export const PLANE_PROP_SPEED = 42;   // rad/s (visual propeller spin)
 // Each strafing run aims at a point this far past the focus point so the plane
 // flies through and beyond it before turning around for the next pass. The
@@ -220,7 +223,7 @@ export const BULLDOZER_FADE_DURATION = 1.2; // seconds it fades out at end of li
 export const BULLDOZER_SPEED = 300;       // CSS px/s — drive speed while manoeuvring
 export const BULLDOZER_PUSH_SPEED = 160;  // CSS px/s — how fast it shoves a balloon
 export const BULLDOZER_TURN_RATE = 4.2;   // rad/s — how sharply it pivots to its heading
-export const BULLDOZER_TRACK_SPEED = 11;  // rad/s (visual track/wheel spin)
+export const BULLDOZER_ACCEL = 520;       // CSS px/s² — throttle up / brake
 // The blade sits this far in front of the body centre; a balloon's standoff
 // (where the dozer lines up behind it) is its radius plus this reach, so the
 // blade meets the balloon's near edge exactly.
@@ -258,7 +261,7 @@ export const TRACTOR_SIZE_RATIO = 0.16; // tractor body length relative to scree
 export const TRACTOR_MIN_SIZE = 84;     // CSS px floor so it stays visible
 export const TRACTOR_FADE_DURATION = 1.2; // seconds it fades out at end of life
 export const TRACTOR_SPEED = 130;       // CSS px/s — steady horizontal cruise
-export const TRACTOR_WHEEL_SPIN = 7;    // rad/s (visual wheel spin while moving)
+export const TRACTOR_ACCEL = 110;       // CSS px/s² — eases off at each end, stops, pulls away again
 export const TRACTOR_EDGE_MARGIN = 6;   // CSS px from a wall where the rig reverses
 // Trailer geometry, relative to the tractor body length (size):
 export const TRACTOR_TRAILER_GAP_RATIO = 0.07;    // gap between tractor rear and trailer front
@@ -330,6 +333,7 @@ export const EXCAVATOR_FADE_DURATION = 1.2; // seconds it fades out at end of li
 export const EXCAVATOR_SIZE_RATIO = 0.18;   // body length relative to screen width
 export const EXCAVATOR_MIN_SIZE = 92;       // CSS px floor so it stays visible
 export const EXCAVATOR_DRIVE_SPEED = 230;   // CSS px/s — how fast the base chases its target's x
+export const EXCAVATOR_DRIVE_ACCEL = 300;   // CSS px/s² — heavy base: slow to start and stop
 export const EXCAVATOR_GROUND_LOCAL = 0.42; // body centre sits this×size above the screen bottom
 export const EXCAVATOR_BODY_HALF_RATIO = 0.46; // half the track footprint; the drive/clamp keeps this on-screen
 // Articulated arm, in body-length (size) fractions:
@@ -341,6 +345,7 @@ export const EXCAVATOR_SHOULDER_DX = -0.04;
 export const EXCAVATOR_SHOULDER_DY = -0.18;
 // Bucket motion / grabbing:
 export const EXCAVATOR_ARM_SPEED = 820;     // CSS px/s — how fast the bucket tip eases toward its goal
+export const EXCAVATOR_ARM_ACCEL = 2200;    // CSS px/s² — hydraulics ease the bucket in and out
 export const EXCAVATOR_GRAB_DIST = 28;      // CSS px — bucket tip within this of a balloon's grab point catches it
 export const EXCAVATOR_GRAB_RISE = 0.35;    // grab point sits this×radiusY above a balloon's centre (bucket bites from above)
 export const EXCAVATOR_CHOMP_INTERVAL = 0.34; // seconds the renderer's jaw-snap pulse takes to decay after a bite
@@ -375,6 +380,7 @@ export const FIRETRUCK_FADE_DURATION = 1.2; // seconds it fades out at end of li
 export const FIRETRUCK_SIZE_RATIO = 0.2;    // body length relative to screen width
 export const FIRETRUCK_MIN_SIZE = 112;      // CSS px floor so it stays visible
 export const FIRETRUCK_DRIVE_SPEED = 215;   // CSS px/s — how fast the truck chases its target's x
+export const FIRETRUCK_DRIVE_ACCEL = 360;   // CSS px/s²
 export const FIRETRUCK_GROUND_LOCAL = 0.40; // body centre sits this×size above the screen bottom
 export const FIRETRUCK_BODY_HALF_RATIO = 0.5; // half the wheelbase footprint; the drive/clamp keeps this on-screen
 // Roof water monitor (the swivelling cannon) and its aiming:
@@ -382,6 +388,7 @@ export const FIRETRUCK_NOZZLE_DX = -0.10;   // monitor pivot offset from the bod
 export const FIRETRUCK_NOZZLE_DY = -0.42;   // …and this far above it on a standpipe (negative = up)
 export const FIRETRUCK_MAX_SWIVEL = 1.15;   // radians the monitor may swing either side of straight up (~66°)
 export const FIRETRUCK_AIM_SPEED = 4.6;     // rad/s the monitor eases toward its target aim
+export const FIRETRUCK_AIM_ACCEL = 14;      // rad/s² — the monitor swings up to speed and settles
 // The water jet (an upward fan from the nozzle):
 export const FIRETRUCK_SPRAY_RANGE_RATIO = 3.6; // jet reach relative to body length (size)
 export const FIRETRUCK_SPRAY_HALF_ANGLE = 0.22; // half-angle of the spray cone (~13°); balloons within it get wet
@@ -423,7 +430,8 @@ export const WHEELLOADER_COOLDOWN = 35;   // seconds before it can be summoned a
 export const WHEELLOADER_FADE_DURATION = 1.2; // seconds it fades out at end of life
 export const WHEELLOADER_SIZE_RATIO = 0.19;   // body length relative to screen width
 export const WHEELLOADER_MIN_SIZE = 104;      // CSS px floor so it stays visible
-export const WHEELLOADER_DRIVE_SPEED = 240;   // CSS px/s — how fast the loader chases its shove position
+export const WHEELLOADER_DRIVE_SPEED = 300;   // CSS px/s — top speed chasing its shove position (it accelerates up to it)
+export const WHEELLOADER_DRIVE_ACCEL = 900;   // CSS px/s²
 export const WHEELLOADER_GROUND_LOCAL = 0.40; // body centre sits this×size above the screen bottom
 export const WHEELLOADER_BODY_HALF_RATIO = 0.52; // half the wheelbase footprint; the drive/clamp keeps this on-screen
 // Front bucket geometry (in body-length / size fractions):
@@ -455,6 +463,7 @@ export const JEEP_FADE_DURATION = 1.2;
 export const JEEP_SIZE_RATIO = 0.15;
 export const JEEP_MIN_SIZE = 82;
 export const JEEP_SPEED = 115;
+export const JEEP_ACCEL = 150;             // CSS px/s² — pulls away and brakes before turning back
 export const JEEP_GROUND_LOCAL = 0.38;
 export const JEEP_BODY_HALF_RATIO = 0.50;
 export const JEEP_BUMPER_DX = 0.56;
@@ -475,11 +484,14 @@ export const BACKHOE_FADE_DURATION = 1.2;
 export const BACKHOE_SIZE_RATIO = 0.18;
 export const BACKHOE_MIN_SIZE = 96;
 export const BACKHOE_DRIVE_SPEED = 190;
+export const BACKHOE_DRIVE_ACCEL = 320;
+export const BACKHOE_LOADER_LIFT_TIME = 0.45; // s — front loader raising / lowering its bucket
 export const BACKHOE_GROUND_LOCAL = 0.40;
 export const BACKHOE_BODY_HALF_RATIO = 0.52;
 export const BACKHOE_SCOOP_UP = 0.44;
 export const BACKHOE_REACH_V_RATIO = 0.75;
 export const BACKHOE_ARM_SPEED = 700;
+export const BACKHOE_ARM_ACCEL = 1900;
 export const BACKHOE_BOOM_RATIO = 0.88;
 export const BACKHOE_STICK_RATIO = 0.72;
 export const BACKHOE_GRAB_DIST = 28;
@@ -504,16 +516,20 @@ export const WHEELED_EXCAVATOR_FADE_DURATION = 1.2;
 export const WHEELED_EXCAVATOR_SIZE_RATIO = 0.18;
 export const WHEELED_EXCAVATOR_MIN_SIZE = 96;
 export const WHEELED_EXCAVATOR_DRIVE_SPEED = 210;
+export const WHEELED_EXCAVATOR_DRIVE_ACCEL = 340;
 export const WHEELED_EXCAVATOR_GROUND_LOCAL = 0.41;
 export const WHEELED_EXCAVATOR_BODY_HALF_RATIO = 0.50;
 export const WHEELED_EXCAVATOR_BOOM_RATIO = 1.12;
 export const WHEELED_EXCAVATOR_STICK_RATIO = 0.92;
 export const WHEELED_EXCAVATOR_REACH_MARGIN = 0.94;
 export const WHEELED_EXCAVATOR_ARM_SPEED = 760;
+export const WHEELED_EXCAVATOR_ARM_ACCEL = 2000;
 export const WHEELED_EXCAVATOR_GRAB_DIST = 30;
 export const WHEELED_EXCAVATOR_SWING_SPEED = 2.8;
+export const WHEELED_EXCAVATOR_SWING_ACCEL = 7; // rad/s² — the house winds up the swing
 export const WHEELED_EXCAVATOR_SWING_ARC = Math.PI * 0.8;
 export const WHEELED_EXCAVATOR_HIT_CAP = 3;
+export const WHEELED_EXCAVATOR_RETARGET_DELAY = 1.0; // s before the flung balloon can be grabbed again
 export const WHEELED_EXCAVATOR_BODY_COLOR = '#18A6A1';
 export const WHEELED_EXCAVATOR_BODY_DARK = '#0C716F';
 export const WHEELED_EXCAVATOR_CAB_COLOR = '#39C4BC';

@@ -5,12 +5,14 @@ import {
   JEEP_SIZE_RATIO,
   JEEP_MIN_SIZE,
   JEEP_SPEED,
+  JEEP_ACCEL,
   JEEP_GROUND_LOCAL,
   JEEP_BODY_HALF_RATIO,
   JEEP_BUMPER_DX,
   JEEP_BUMPER_HEIGHT_RATIO,
   JEEP_BONK_NUDGE,
 } from './constants';
+import { arrive1D } from './motion';
 import { effectButtonX, effectButtonY, vehicleButtonRadius } from './buttonLayout';
 
 export type JeepState = 'idle' | 'active' | 'cooldown';
@@ -31,7 +33,9 @@ export class JeepManager {
   state: JeepState = 'idle';
   x = 0;
   facing = -1;
-  wheelPhase = 0;
+  wheelPhase = 0; // distance the wheels have rolled (CSS px, signed)
+  // Signed ground speed (CSS px/s); the renderer bounces the body with it.
+  vel = 0;
   bonkPulse = 0;
   animTime = 0;
 
@@ -143,6 +147,7 @@ export class JeepManager {
     this.touching.clear();
     this.bonkPulse = 0;
     this.facing = -1;
+    this.vel = 0;
     this.x = this.clampX(this.screenWidth - this.bodyHalf - 4);
     this.lastBumperX = this.bumperX;
     this.lastBumperY = this.bumperY;
@@ -165,7 +170,8 @@ export class JeepManager {
     if (Math.abs(delta) > 1) this.facing = delta >= 0 ? 1 : -1;
     const previous = this.x;
     this.x = this.clampX(px + this.grabDX);
-    this.wheelPhase += (this.x - previous) * 0.1;
+    this.wheelPhase += this.x - previous;
+    this.vel = 0; // let go → it pulls away again from a standstill
     this.lastDragX = px;
     return true;
   }
@@ -208,17 +214,17 @@ export class JeepManager {
     }
   }
 
+  // Pull away, cruise, brake to a stop at the wall, then turn round.
   private putter(dt: number): void {
     const previous = this.x;
-    this.x = this.clampX(this.x + this.facing * JEEP_SPEED * dt);
-    if (dt > 0 && (
-      this.x === previous ||
-      this.x <= this.bodyHalf + 0.5 ||
-      this.x >= this.screenWidth - this.bodyHalf - 0.5
-    )) {
+    const goal = this.clampX(this.facing > 0 ? this.screenWidth : 0);
+    const m = arrive1D(this.x, this.vel, goal, JEEP_SPEED, JEEP_ACCEL, dt);
+    this.x = this.clampX(m.pos);
+    this.vel = this.x === m.pos ? m.vel : 0;
+    if (dt > 0 && this.vel === 0 && Math.abs(this.x - goal) <= 0.5) {
       this.facing *= -1;
     }
-    this.wheelPhase += (this.x - previous) * 0.1;
+    this.wheelPhase += this.x - previous;
   }
 
   private checkBonks<T extends JeepTarget>(
@@ -276,6 +282,7 @@ export class JeepManager {
     this.x = 0;
     this.animTime = 0;
     this.wheelPhase = 0;
+    this.vel = 0;
     this.facing = -1;
   }
 }

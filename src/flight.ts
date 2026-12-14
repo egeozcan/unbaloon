@@ -3,6 +3,8 @@
 // the focus (clamped on-screen), then reversing — plus a turn bias — for the next
 // pass, so successive runs sweep in from varied directions.
 
+import { smoothToward } from './motion';
+
 // Smallest signed angle to rotate `from` toward `to`, in (-π, π].
 export function angleDiff(from: number, to: number): number {
   let d = (to - from) % (Math.PI * 2);
@@ -27,6 +29,8 @@ export interface StrafingCraft {
   y: number;
   heading: number;  // travel direction, radians
   runAngle: number; // direction of the current strafing run; rotated each pass
+  turnVel: number;  // current yaw rate (rad/s) — eased, so turns roll in and out
+  roll: number;     // visual roll, -1..1: ±1 upright facing right/left, 0 edge-on mid-roll
 }
 
 export interface StrafeParams {
@@ -34,6 +38,7 @@ export interface StrafeParams {
   focusY: number;
   speed: number;        // CSS px/s cruise speed
   turnRate: number;     // rad/s banking limit
+  turnAccel: number;    // rad/s² — how quickly the yaw rate can build or ease off
   overshoot: number;    // how far past the focus each run flies
   arriveRadius: number; // reaching within this of the waypoint ends the run
   turnBias: number;     // extra rotation on top of the reversal each pass
@@ -52,7 +57,15 @@ export function flyStrafe(craft: StrafingCraft, dt: number, p: StrafeParams): bo
   const wy = clamp(p.focusY + Math.sin(craft.runAngle) * p.overshoot, p.margin, p.screenHeight - p.margin);
 
   const desired = Math.atan2(wy - craft.y, wx - craft.x);
-  craft.heading = steer(craft.heading, desired, p.turnRate * dt);
+  // Ease the yaw rate: build into a turn and ease out of it so the heading
+  // settles onto the new course without a kink (arrive-style, no overshoot).
+  const d = angleDiff(craft.heading, desired);
+  const wantRate = Math.sign(d) * Math.min(p.turnRate, Math.sqrt(2 * p.turnAccel * Math.abs(d)));
+  const dv = p.turnAccel * dt;
+  craft.turnVel += clamp(wantRate - craft.turnVel, -dv, dv);
+  craft.heading += craft.turnVel * dt;
+  // Roll over (through edge-on) when the course swings between left and right.
+  craft.roll = smoothToward(craft.roll, Math.cos(craft.heading) >= 0 ? 1 : -1, 0.16, dt);
   craft.x += Math.cos(craft.heading) * p.speed * dt;
   craft.y += Math.sin(craft.heading) * p.speed * dt;
 

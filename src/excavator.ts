@@ -1,3 +1,4 @@
+import { arrive1D, arrive2D } from './motion';
 import {
   EXCAVATOR_LIFETIME,
   EXCAVATOR_COOLDOWN,
@@ -5,6 +6,8 @@ import {
   EXCAVATOR_SIZE_RATIO,
   EXCAVATOR_MIN_SIZE,
   EXCAVATOR_DRIVE_SPEED,
+  EXCAVATOR_DRIVE_ACCEL,
+  EXCAVATOR_ARM_ACCEL,
   EXCAVATOR_GROUND_LOCAL,
   EXCAVATOR_BODY_HALF_RATIO,
   EXCAVATOR_BOOM_RATIO,
@@ -54,7 +57,10 @@ export class ExcavatorManager {
 
   // Body centre x (chases its target). trackPhase animates the rolling tracks.
   x: number = 0;
-  trackPhase: number = 0;
+  trackPhase: number = 0; // distance the tracks have rolled (CSS px, signed)
+  private driveVel = 0;
+  private tipVX = 0;
+  private tipVY = 0;
 
   // Arm joint positions in world space, recomputed each frame by the IK solver and
   // read by the renderer. The bucket sits at (bucketX, bucketY).
@@ -201,6 +207,9 @@ export class ExcavatorManager {
     this.held = null;
     this.target = null;
     this.devourTimer = 0;
+    this.driveVel = 0;
+    this.tipVX = 0;
+    this.tipVY = 0;
     this.x = this.clampX(this.screenWidth / 2); // roll on near the centre, then seek
     this.snapArmToRest();
   }
@@ -260,11 +269,13 @@ export class ExcavatorManager {
 
     if (this.held) {
       // Hold position, haul the catch aloft, and devour it in one big chomp.
+      this.brake(dt);
       this.crushHeld(dt, onChomp);
     } else {
       // Seek the nearest reachable balloon and trundle in under it.
       this.target = this.pickTarget(balloons);
       if (this.target) this.drive(this.target.x, dt);
+      else this.brake(dt);
     }
 
     this.moveArm(dt);
@@ -288,13 +299,25 @@ export class ExcavatorManager {
 
   // Trundle the base toward a goal x, spinning the tracks by the distance moved (so
   // a digger sitting still — holding or with no target — keeps its tracks at rest).
+  // The heavy base throttles up and brakes rather than jumping to full speed.
   private drive(goalX: number, dt: number): void {
-    const goal = this.clampX(goalX);
-    const dx = goal - this.x;
-    const step = EXCAVATOR_DRIVE_SPEED * dt;
-    const moved = Math.abs(dx) <= step ? dx : Math.sign(dx) * step;
-    this.x += moved;
-    this.trackPhase += moved * 0.05;
+    const m = arrive1D(this.x, this.driveVel, this.clampX(goalX), EXCAVATOR_DRIVE_SPEED, EXCAVATOR_DRIVE_ACCEL, dt);
+    const x = this.clampX(m.pos); // never coast past a wall (e.g. after a shrinking resize)
+    this.trackPhase += x - this.x;
+    this.x = x;
+    this.driveVel = x === m.pos ? m.vel : 0;
+  }
+
+  // Roll to a stop from the current speed (nothing to chase, or holding a catch).
+  // Roll to a stop at full braking deceleration.
+  private brake(dt: number): void {
+    const v = this.driveVel;
+    const dv = EXCAVATOR_DRIVE_ACCEL * dt;
+    const nv = Math.abs(v) <= dv ? 0 : v - Math.sign(v) * dv;
+    const x = this.clampX(this.x + (v + nv) * 0.5 * dt);
+    this.trackPhase += x - this.x;
+    this.x = x;
+    this.driveVel = nv;
   }
 
   // Nearest free, poppable balloon the arm can reach once the base drives in under
@@ -328,18 +351,17 @@ export class ExcavatorManager {
   // Ease the bucket tip toward its current goal, then re-solve the arm.
   private moveArm(dt: number): void {
     const [gx, gy] = this.goal();
-    const dx = gx - this.tipX;
-    const dy = gy - this.tipY;
-    const dist = Math.hypot(dx, dy);
-    const step = EXCAVATOR_ARM_SPEED * dt;
-    if (dist <= step || dist === 0) {
-      this.tipX = gx;
-      this.tipY = gy;
-    } else {
-      this.tipX += (dx / dist) * step;
-      this.tipY += (dy / dist) * step;
-    }
+    const x0 = this.tipX;
+    const y0 = this.tipY;
+    const m = arrive2D(x0, y0, this.tipVX, this.tipVY, gx, gy, EXCAVATOR_ARM_SPEED, EXCAVATOR_ARM_ACCEL, dt);
+    this.tipX = m.x;
+    this.tipY = m.y;
     this.solveArm();
+    // Keep the tip's velocity honest when the arm's reach clamps it.
+    if (dt > 0) {
+      this.tipVX = m.vx === 0 && m.vy === 0 ? 0 : (this.tipX - x0) / dt;
+      this.tipVY = m.vx === 0 && m.vy === 0 ? 0 : (this.tipY - y0) / dt;
+    }
   }
 
   // Two-link inverse kinematics: place the elbow so the boom runs shoulder → elbow

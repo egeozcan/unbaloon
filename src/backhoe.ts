@@ -1,3 +1,4 @@
+import { arrive1D, arrive2D } from './motion';
 import {
   BACKHOE_LIFETIME,
   BACKHOE_COOLDOWN,
@@ -5,6 +6,9 @@ import {
   BACKHOE_SIZE_RATIO,
   BACKHOE_MIN_SIZE,
   BACKHOE_DRIVE_SPEED,
+  BACKHOE_DRIVE_ACCEL,
+  BACKHOE_LOADER_LIFT_TIME,
+  BACKHOE_ARM_ACCEL,
   BACKHOE_GROUND_LOCAL,
   BACKHOE_BODY_HALF_RATIO,
   BACKHOE_SCOOP_UP,
@@ -39,8 +43,11 @@ export class BackhoeManager {
   workPhase: BackhoeWorkPhase = 'seeking';
   x = 0;
   facing = 1;
-  wheelPhase = 0;
+  wheelPhase = 0; // distance the wheels have rolled (CSS px, signed)
   animTime = 0;
+  // 0 = front loader bucket down at scoop height, 1 = raised to hand its balloon
+  // up to the rear arm. Eased, so the loader visibly lifts and lowers.
+  loaderLift = 0;
   elbowX = 0;
   elbowY = 0;
   bucketX = 0;
@@ -56,6 +63,11 @@ export class BackhoeManager {
   private immuneTarget: BackhoeTarget | null = null;
   private tipX = 0;
   private tipY = 0;
+  private tipVX = 0;
+  private tipVY = 0;
+  private driveVel = 0;
+  private scoopFromX = 0;
+  private scoopFromY = 0;
   private destinationX = 0;
   private destinationY = 0;
   private screenWidth = 0;
@@ -81,12 +93,13 @@ export class BackhoeManager {
     return this.screenHeight - this.size * BACKHOE_GROUND_LOCAL;
   }
 
+  // Pinned atop the rear kingpost (behind the cab), not on the cab itself.
   get shoulderX(): number {
-    return this.x - this.facing * this.size * 0.20;
+    return this.x - this.facing * this.size * 0.39;
   }
 
   get shoulderY(): number {
-    return this.y - this.size * 0.32;
+    return this.y - this.size * 0.26;
   }
 
   get frontBucketX(): number {
@@ -195,6 +208,8 @@ export class BackhoeManager {
     this.immuneTarget = null;
     this.x = this.clampX(this.screenWidth / 2);
     this.facing = 1;
+    this.driveVel = 0;
+    this.loaderLift = 0;
     this.snapArmToRest();
   }
 
@@ -227,6 +242,7 @@ export class BackhoeManager {
 
     if (!this.held) {
       this.workPhase = 'seeking';
+      this.liftLoader(0, dt);
       this.target = this.pickTarget(targets);
       if (this.target) {
         this.facing = this.target.x >= this.x ? 1 : -1;
@@ -234,15 +250,28 @@ export class BackhoeManager {
         const goalX = this.clampX(this.target.x - this.facing * standoff);
         this.drive(goalX, dt);
         if (Math.abs(this.x - goalX) <= this.size * 0.08 && this.targetStillFree(this.target)) {
-          this.workPhase = 'scooping';
           this.grab(this.target, focusX, focusY);
           onScoop?.();
         }
       } else {
         this.drive(this.screenWidth / 2, dt);
-        this.moveTipToward(...this.restPoint(), dt);
+      }
+      // The digger folds back to its travel pose between jobs.
+      this.moveTipToward(...this.restPoint(), dt);
+    } else if (this.workPhase === 'scooping') {
+      // Park, raise the front bucket with the balloon in it, and reach the rear
+      // arm over the cab to take it.
+      this.brake(dt);
+      this.liftLoader(1, dt);
+      const [hx, hy] = this.handOffPoint();
+      this.moveTipToward(hx, hy, dt);
+      this.carryInLoader();
+      if (this.loaderLift >= 1 && Math.hypot(this.tipX - hx, this.tipY - hy) <= BACKHOE_GRAB_DIST) {
+        this.workPhase = 'swinging';
       }
     } else if (this.workPhase === 'swinging') {
+      this.brake(dt);
+      this.liftLoader(0, dt);
       this.moveTipToward(this.destinationX, this.destinationY, dt);
       this.carryHeld();
       if (Math.hypot(this.tipX - this.destinationX, this.tipY - this.destinationY) <= BACKHOE_GRAB_DIST) {
@@ -250,6 +279,8 @@ export class BackhoeManager {
         this.releaseTimer = 0;
       }
     } else {
+      this.brake(dt);
+      this.liftLoader(0, dt);
       this.releaseTimer += dt;
       this.carryHeld();
       if (this.releaseTimer >= BACKHOE_RELEASE_DELAY) {
@@ -259,7 +290,10 @@ export class BackhoeManager {
     }
 
     this.solveArm();
-    if (this.held) this.carryHeld();
+    if (this.held) {
+      if (this.workPhase === 'scooping') this.carryInLoader();
+      else this.carryHeld();
+    }
 
     if (this.lifeTimer >= BACKHOE_LIFETIME) {
       this.releaseHeld();
@@ -290,17 +324,38 @@ export class BackhoeManager {
     this.held = target;
     this.target = null;
     target.loaded = true;
-    this.tipX = this.frontBucketX;
-    this.tipY = this.frontBucketY;
+    this.scoopFromX = target.x;
+    this.scoopFromY = target.y;
     [this.destinationX, this.destinationY] = this.reachableDestination(
       this.clampBalloonX(focusX, target.radiusX),
       this.clampBalloonY(focusY, target.radiusY),
       target.radiusX,
       target.radiusY,
     );
-    this.workPhase = 'swinging';
-    this.solveArm();
-    this.carryHeld();
+    this.workPhase = 'scooping';
+    this.carryInLoader();
+  }
+
+  // Where the rear arm takes the balloon off the raised front bucket.
+  private handOffPoint(): [number, number] {
+    return [this.frontBucketX, this.frontBucketY];
+  }
+
+  // While scooping the balloon rides the front bucket as it lifts.
+  private carryInLoader(): void {
+    if (!this.held) return;
+    const t = this.loaderLift * this.loaderLift * (3 - 2 * this.loaderLift); // smoothstep
+    const [hx, hy] = this.handOffPoint();
+    this.held.x = this.scoopFromX + (hx - this.scoopFromX) * t;
+    this.held.y = this.scoopFromY + (hy - this.scoopFromY) * t;
+    this.held.baseX = this.held.x;
+  }
+
+  private liftLoader(goal: number, dt: number): void {
+    const step = dt / BACKHOE_LOADER_LIFT_TIME;
+    this.loaderLift = goal > this.loaderLift
+      ? Math.min(goal, this.loaderLift + step)
+      : Math.max(goal, this.loaderLift - step);
   }
 
   private reachableDestination(x: number, y: number, radiusX: number, radiusY: number): [number, number] {
@@ -326,7 +381,7 @@ export class BackhoeManager {
     this.immuneTarget = released;
     this.immunityTimer = BACKHOE_RETARGET_DELAY;
     this.workPhase = 'seeking';
-    this.snapArmToRest();
+    // The arm eases back to its travel pose from here (no snap).
   }
 
   private releaseHeld(): void {
@@ -346,11 +401,22 @@ export class BackhoeManager {
   }
 
   private drive(goalX: number, dt: number): void {
-    const dx = this.clampX(goalX) - this.x;
-    const step = BACKHOE_DRIVE_SPEED * dt;
-    const moved = Math.abs(dx) <= step ? dx : Math.sign(dx) * step;
-    this.x += moved;
-    this.wheelPhase += moved * 0.09;
+    const m = arrive1D(this.x, this.driveVel, this.clampX(goalX), BACKHOE_DRIVE_SPEED, BACKHOE_DRIVE_ACCEL, dt);
+    const x = this.clampX(m.pos);
+    this.wheelPhase += x - this.x;
+    this.x = x;
+    this.driveVel = x === m.pos ? m.vel : 0;
+  }
+
+  // Roll to a stop at full braking deceleration.
+  private brake(dt: number): void {
+    const v = this.driveVel;
+    const dv = BACKHOE_DRIVE_ACCEL * dt;
+    const nv = Math.abs(v) <= dv ? 0 : v - Math.sign(v) * dv;
+    const x = this.clampX(this.x + (v + nv) * 0.5 * dt);
+    this.wheelPhase += x - this.x;
+    this.x = x;
+    this.driveVel = nv;
   }
 
   private restPoint(): [number, number] {
@@ -358,17 +424,11 @@ export class BackhoeManager {
   }
 
   private moveTipToward(goalX: number, goalY: number, dt: number): void {
-    const dx = goalX - this.tipX;
-    const dy = goalY - this.tipY;
-    const distance = Math.hypot(dx, dy);
-    const step = BACKHOE_ARM_SPEED * dt;
-    if (distance <= step || distance === 0) {
-      this.tipX = goalX;
-      this.tipY = goalY;
-    } else {
-      this.tipX += (dx / distance) * step;
-      this.tipY += (dy / distance) * step;
-    }
+    const m = arrive2D(this.tipX, this.tipY, this.tipVX, this.tipVY, goalX, goalY, BACKHOE_ARM_SPEED, BACKHOE_ARM_ACCEL, dt);
+    this.tipX = m.x;
+    this.tipY = m.y;
+    this.tipVX = m.vx;
+    this.tipVY = m.vy;
   }
 
   private solveArm(): void {
@@ -391,6 +451,8 @@ export class BackhoeManager {
 
   private snapArmToRest(): void {
     [this.tipX, this.tipY] = this.restPoint();
+    this.tipVX = 0;
+    this.tipVY = 0;
     this.solveArm();
   }
 

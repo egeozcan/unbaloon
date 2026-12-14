@@ -6,6 +6,7 @@ import {
   PLANE_FADE_DURATION,
   PLANE_SPEED,
   PLANE_TURN_RATE,
+  PLANE_TURN_ACCEL,
   PLANE_PROP_SPEED,
   PLANE_OVERSHOOT_RATIO,
   PLANE_OVERSHOOT_MIN,
@@ -66,6 +67,9 @@ export class PlaneManager {
 
   // Direction (radians) of the current strafing run; the shared flight solver
   // flips/rotates it each pass (public so the manager satisfies StrafingCraft).
+  // Eased yaw rate and visual roll (see flight.ts).
+  turnVel = 0;
+  roll = 1;
   runAngle: number = 0;
 
   private screenWidth: number = 0;
@@ -173,6 +177,8 @@ export class PlaneManager {
     this.runAngle = Math.atan2(this.focusY - this.y, this.focusX - this.x);
     if (!Number.isFinite(this.runAngle)) this.runAngle = 0;
     this.heading = this.runAngle;
+    this.turnVel = 0;
+    this.roll = Math.cos(this.heading) >= 0 ? 1 : -1;
   }
 
   // ── Per-frame update ───────────────────────────────────────────────────────
@@ -223,6 +229,7 @@ export class PlaneManager {
       focusY: this.focusY,
       speed: PLANE_SPEED,
       turnRate: PLANE_TURN_RATE,
+      turnAccel: PLANE_TURN_ACCEL,
       overshoot: this.overshoot,
       arriveRadius: PLANE_ARRIVE_RADIUS,
       turnBias: PLANE_RUN_TURN_BIAS,

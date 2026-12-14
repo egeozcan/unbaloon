@@ -6,6 +6,7 @@ import {
   PURPLE_PLANE_MIN_SIZE,
   PURPLE_PLANE_SPEED,
   PURPLE_PLANE_TURN_RATE,
+  PLANE_TURN_ACCEL,
   PURPLE_PLANE_PROP_SPEED,
   PURPLE_PLANE_OVERSHOOT_RATIO,
   PURPLE_PLANE_ARRIVE_RADIUS,
@@ -50,6 +51,9 @@ export class PurplePlaneManager {
 
   // Direction of the current strafing run; the shared flight solver flips/rotates
   // it each pass (public so the manager satisfies StrafingCraft).
+  // Eased yaw rate and visual roll (see flight.ts).
+  turnVel = 0;
+  roll = 1;
   runAngle = 0;
 
   private lifeTimer = 0;
@@ -150,6 +154,8 @@ export class PurplePlaneManager {
     this.runAngle = Math.atan2(this.focusY - this.y, this.focusX - this.x);
     if (!Number.isFinite(this.runAngle)) this.runAngle = Math.PI;
     this.heading = this.runAngle;
+    this.turnVel = 0;
+    this.roll = Math.cos(this.heading) >= 0 ? 1 : -1;
     this.lastPuffX = this.x;
     this.lastPuffY = this.y;
   }
@@ -208,6 +214,7 @@ export class PurplePlaneManager {
       focusY: this.focusY,
       speed: PURPLE_PLANE_SPEED,
       turnRate: PURPLE_PLANE_TURN_RATE,
+      turnAccel: PLANE_TURN_ACCEL,
       overshoot: this.overshoot,
       arriveRadius: PURPLE_PLANE_ARRIVE_RADIUS,
       turnBias: PURPLE_PLANE_RUN_TURN_BIAS,
