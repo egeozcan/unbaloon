@@ -178,6 +178,59 @@ export class Renderer {
 
   constructor(ctx: CanvasRenderingContext2D) {
     this.ctx = ctx;
+    // Sprites containing text bake in whatever face was available; re-bake once
+    // web fonts finish loading.
+    const fonts = typeof document !== 'undefined' ? document.fonts : undefined;
+    fonts?.addEventListener?.('loadingdone', () => this.sprites.clear());
+  }
+
+  // ── Sprite cache ─────────────────────────────────────────────────────────────
+  // Static artwork that is expensive to paint (blurred shadows, stacks of
+  // gradients) is rendered once into an offscreen canvas at the current device
+  // scale and blitted afterwards.
+  private sprites = new Map<string, HTMLCanvasElement>();
+
+  /**
+   * Draw `paint` (which paints in local units around the origin, covering the
+   * box x0,y0,w,h) via a cached sprite keyed by `key`. Returns false when
+   * sprites are unavailable (no DOM, e.g. tests), in which case nothing is drawn.
+   */
+  private drawCached(key: string, x0: number, y0: number, w: number, h: number, paint: () => void): boolean {
+    if (typeof document === 'undefined' || typeof this.ctx.getTransform !== 'function') return false;
+    const m = this.ctx.getTransform();
+    // Device px per local unit, rounded up to a quarter step so sprites are
+    // shared across tiny scale differences but never blurrier than needed.
+    const sc = Math.ceil(Math.max(Math.hypot(m.a, m.b), Math.hypot(m.c, m.d)) * 4) / 4;
+    if (!(sc > 0) || !(w > 0) || !(h > 0)) return false;
+    const fullKey = `${key}|${sc}`;
+    let spr = this.sprites.get(fullKey);
+    if (spr) {
+      // Refresh recency (Map keeps insertion order → simple LRU).
+      this.sprites.delete(fullKey);
+      this.sprites.set(fullKey, spr);
+    } else {
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.ceil(w * sc));
+      c.height = Math.max(1, Math.ceil(h * sc));
+      const g = c.getContext('2d');
+      if (!g) return false;
+      g.setTransform(sc, 0, 0, sc, -x0 * sc, -y0 * sc);
+      const prev = this.ctx;
+      this.ctx = g;
+      try {
+        paint();
+      } finally {
+        this.ctx = prev;
+      }
+      spr = c;
+      this.sprites.set(fullKey, spr);
+      if (this.sprites.size > 256) {
+        const oldest = this.sprites.keys().next().value;
+        if (oldest !== undefined) this.sprites.delete(oldest);
+      }
+    }
+    this.ctx.drawImage(spr, x0, y0, spr.width / sc, spr.height / sc);
+    return true;
   }
 
   // ── Pop afterglow (renderer-owned, purely cosmetic) ──────────────────────────
@@ -303,6 +356,32 @@ export class Renderer {
     ctx.save();
     ctx.translate(b.x, b.y);
 
+    // Body + gloss + numeral + knot are static for a given balloon look, so they
+    // come from a sprite; only the swaying string is drawn live.
+    const knotR = rx * 0.13;
+    // A squeezing balloon changes shape every frame — draw it live rather than
+    // minting a sprite per frame.
+    const squeezing = b.scaleX !== 1 || b.scaleY !== 1;
+    const cached = !squeezing && this.drawCached(
+      `balloon|${b.color}|${b.number}|${rx.toFixed(2)}|${ry.toFixed(2)}`,
+      -rx - 2, -ry - 2, rx * 2 + 4, ry * 2 + knotR * 2.4 + 6,
+      () => this.paintBalloonBody(b, rx, ry, highlightColor, edgeColor, aoColor, 0),
+    );
+    if (cached) {
+      this.drawString(rx, ry, t);
+    } else {
+      this.paintBalloonBody(b, rx, ry, highlightColor, edgeColor, aoColor, drift);
+      this.drawString(rx, ry, t);
+    }
+
+    ctx.restore();
+  }
+
+  private paintBalloonBody(
+    b: Balloon, rx: number, ry: number,
+    highlightColor: string, edgeColor: string, aoColor: string, drift: number,
+  ): void {
+    const ctx = this.ctx;
     // --- Body: every fill is clipped to the exact (rx, ry) hit-test ellipse so
     // no pixel paints beyond it. The teardrop pinch is faked with shading only. ---
     ctx.save();
@@ -326,16 +405,31 @@ export class Renderer {
     ctx.restore(); // end body clip
 
     // --- Number: drawn over the body, never rotated, with a subtle drop shadow ---
-    this.drawNumeral(String(b.number), ry, b.color, 1);
+    this.paintNumeral(String(b.number), ry, b.color);
 
-    this.drawKnotAndString(rx, ry, b.color, edgeColor, t);
-
-    ctx.restore();
+    this.drawKnot(rx, ry, b.color, edgeColor);
   }
 
   // A sticker-style numeral: dark balloon-tinted outline under a white face, with
   // a soft drop shadow and a faint top sheen. Drawn at the local origin.
   private drawNumeral(text: string, ry: number, color: string, alpha: number): void {
+    // The blurred drop shadow is very slow to rasterise (especially on Safari),
+    // so the finished numeral is cached as a sprite.
+    const fontSize = Math.round(ry * 0.74);
+    const half = fontSize * 0.5 * Math.max(1, text.length) + ry * 0.3;
+    const vh = fontSize * 0.75 + ry * 0.3;
+    if (alpha <= 0) return;
+    const prevAlpha = this.ctx.globalAlpha;
+    this.ctx.globalAlpha = prevAlpha * alpha;
+    const ok = this.drawCached(
+      `num|${text}|${color}|${ry.toFixed(1)}`, -half, -vh, half * 2, vh * 2,
+      () => this.paintNumeral(text, ry, color),
+    );
+    this.ctx.globalAlpha = prevAlpha;
+    if (!ok) this.paintNumeral(text, ry, color, alpha);
+  }
+
+  private paintNumeral(text: string, ry: number, color: string, alpha: number = 1): void {
     const ctx = this.ctx;
     const fontSize = Math.round(ry * 0.74);
     ctx.save();
@@ -477,6 +571,11 @@ export class Renderer {
     edgeColor: string,
     t: number,
   ): void {
+    this.drawKnot(rx, ry, knotColor, edgeColor);
+    this.drawString(rx, ry, t);
+  }
+
+  private drawKnot(rx: number, ry: number, knotColor: string, edgeColor: string): void {
     const ctx = this.ctx;
     const knotTop = ry * 0.985;
     const knotR = rx * 0.13;
@@ -490,7 +589,12 @@ export class Renderer {
     ctx.bezierCurveTo(knotR * 1.2, knotTop + knotR * 2.4, knotR * 1.7, knotTop + knotR * 0.5, 0, knotTop);
     ctx.closePath();
     ctx.fill();
+  }
 
+  private drawString(rx: number, ry: number, t: number): void {
+    const ctx = this.ctx;
+    const knotTop = ry * 0.985;
+    const knotR = rx * 0.13;
     const stringLen = ry * STRING_LENGTH_RATIO;
     const stringTop = knotTop + knotR * 2.1;
     const sway = Math.sin(t * 0.9) * rx * 0.18;
@@ -724,10 +828,11 @@ export class Renderer {
       ctx.ellipse(0, 0, ringR * (b.radiusX / b.radiusY), ringR, 0, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Additive flash at the instant of the pop.
+      // Bright flash at the instant of the pop. (Plain blending: additive
+      // 'lighter' is several times slower in WebKit, and a near-white flash
+      // reads the same.)
       if (expandT < 0.7) {
         const f = 1 - expandT / 0.7;
-        ctx.globalCompositeOperation = 'lighter';
         ctx.globalAlpha = f * 0.9;
         const fr = b.radiusY * (1.2 + 0.5 * ease);
         const flash = ctx.createRadialGradient(0, 0, 0, 0, 0, fr);
@@ -808,12 +913,11 @@ export class Renderer {
       const alpha = life < 0.8 ? 1 : 1 - (life - 0.8) / 0.2;
       const r = p.radius * scale * (1.25 - life * 0.75);
       ctx.save();
-      // Soft additive glow so the burst reads as lit.
-      ctx.globalCompositeOperation = 'lighter';
+      // Soft glow so the burst reads as lit (plain blending — see the pop flash).
       ctx.globalAlpha = alpha * 0.35;
       const hr = r * 2.4;
       const halo = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, hr);
-      halo.addColorStop(0, this.withAlpha(this.shadeColor(p.color, 0.4), 0.9));
+      halo.addColorStop(0, this.withAlpha(this.shadeColor(p.color, 0.6), 0.9));
       halo.addColorStop(1, this.withAlpha(p.color, 0));
       ctx.fillStyle = halo;
       ctx.fillRect(p.x - hr, p.y - hr, hr * 2, hr * 2);
@@ -889,7 +993,6 @@ export class Renderer {
         const sy = p.y - p.vy * 0.04;
         const sr = r * (0.6 + 0.6 * tw);
         ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
         ctx.globalAlpha = alpha * (0.4 + 0.6 * tw);
         ctx.fillStyle = '#FFFBEA';
         ctx.beginPath();
@@ -2207,7 +2310,8 @@ export class Renderer {
     this.paintButtonDisc(cx, cy, r, available, TRACTOR_BODY_DARK);
 
     // Tractor icon inside (dimmed during cooldown), level and facing right.
-    this.drawTractorBody(cx - r * 0.12, cy + r * 0.1, r * 1.5, tractor.wheelPhase, available ? 1 : 0.4);
+    this.cachedAt(`icon|tractor|${available}|${tractor.wheelPhase.toFixed(2)}`, cx, cy, r,
+      () => this.drawTractorBody(cx - r * 0.12, cy + r * 0.1, r * 1.5, tractor.wheelPhase, available ? 1 : 0.4));
 
     // Cooldown loading ring.
     if (!available) {
@@ -2233,7 +2337,7 @@ export class Renderer {
     ctx.globalAlpha = alpha;
     // Rain first so the cloud body sits over the top of the streaks.
     this.drawRainfall(rain, alpha);
-    this.drawCloudShape(rain.x, rain.y, rain.size);
+    this.drawCloud(rain.x, rain.y, rain.size);
     ctx.restore();
   }
 
@@ -2293,6 +2397,20 @@ export class Renderer {
       }
     }
     ctx.restore();
+  }
+
+  // The cloud's art is static (two blurred shadow fills + a stack of gradients),
+  // so it is painted once per size into a sprite.
+  private drawCloud(cx: number, cy: number, w: number): void {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.translate(cx, cy);
+    const ok = this.drawCached(
+      `cloud|${w.toFixed(1)}`, -w * 0.8, -w * 0.62, w * 1.6, w * 1.32,
+      () => this.drawCloudShape(0, 0, w),
+    );
+    ctx.restore();
+    if (!ok) this.drawCloudShape(cx, cy, w);
   }
 
   // A friendly puffy cloud, centred at (cx, cy) spanning width `w`. A union of
@@ -2412,7 +2530,7 @@ export class Renderer {
     // Cloud icon + a few drops inside (dimmed during cooldown).
     ctx.save();
     ctx.globalAlpha = available ? 1 : 0.4;
-    this.drawCloudShape(cx, cy - r * 0.22, r * 1.4);
+    this.drawCloud(cx, cy - r * 0.22, r * 1.4);
     ctx.strokeStyle = RAIN_DROP_COLOR;
     ctx.lineWidth = Math.max(2, r * 0.07);
     ctx.lineCap = 'round';
@@ -2854,7 +2972,7 @@ export class Renderer {
     const ba = Math.atan2(by - ely, bx - elx);
     ctx.save();
     ctx.globalAlpha = available ? 1 : 0.4;
-    this.drawExcavatorRig(cx, icy, si, 0, sx, sy, elx, ely, bx, by, ba, 0);
+    this.cachedAt('icon|excavator', cx, cy, r, () => this.drawExcavatorRig(cx, icy, si, 0, sx, sy, elx, ely, bx, by, ba, 0));
     ctx.restore();
 
     // Cooldown loading ring.
@@ -3257,7 +3375,7 @@ export class Renderer {
     const icy = cy + r * 0.12;
     ctx.save();
     ctx.globalAlpha = available ? 1 : 0.4;
-    this.drawFiretruckRig(cx - r * 0.06, icy, si, 0, -Math.PI / 2);
+    this.cachedAt('icon|firetruck', cx, cy, r, () => this.drawFiretruckRig(cx - r * 0.06, icy, si, 0, -Math.PI / 2));
     ctx.strokeStyle = FIRETRUCK_WATER_COLOR;
     ctx.lineWidth = Math.max(2, r * 0.07);
     ctx.lineCap = 'round';
@@ -3641,7 +3759,7 @@ export class Renderer {
     const icy = cy + r * 0.20;
     ctx.save();
     ctx.globalAlpha = available ? 1 : 0.4;
-    this.drawWheelLoaderRig(cx - r * 0.10, icy, si, 1, 0);
+    this.cachedAt('icon|wheelloader', cx, cy, r, () => this.drawWheelLoaderRig(cx - r * 0.10, icy, si, 1, 0));
     ctx.strokeStyle = WHEELLOADER_BODY_DARK;
     ctx.lineWidth = Math.max(2, r * 0.08);
     ctx.lineCap = 'round';
@@ -4534,6 +4652,28 @@ export class Renderer {
   // A beveled, glassy medallion: soft contact shadow, a lit metal-ish accent
   // bezel, a pearlescent inset face with a top inner shadow, and a gloss sheen.
   private paintButtonDisc(cx: number, cy: number, r: number, available: boolean, accent: string): void {
+    this.cachedAt(`disc|${accent}|${available}`, cx, cy, r, () => this.paintButtonDiscFace(cx, cy, r, available, accent));
+  }
+
+  /**
+   * Draw `paint` (which draws at absolute coordinates around (cx, cy), within
+   * 1.75·r) through a sprite cached by `key` and r. Used for spawn-button discs
+   * and static icons, which otherwise repaint dozens of gradients per frame.
+   */
+  private cachedAt(key: string, cx: number, cy: number, r: number, paint: () => void): void {
+    const ctx = this.ctx;
+    const e = r * 1.75;
+    ctx.save();
+    ctx.translate(cx, cy);
+    const ok = this.drawCached(`${key}|${r.toFixed(2)}`, -e, -e, e * 2, e * 2, () => {
+      this.ctx.translate(-cx, -cy);
+      paint();
+    });
+    ctx.restore();
+    if (!ok) paint();
+  }
+
+  private paintButtonDiscFace(cx: number, cy: number, r: number, available: boolean, accent: string): void {
     const ctx = this.ctx;
     const hex = accent.startsWith('#') ? accent : '#5C7894';
     const tone = available ? hex : '#8D9AA8';
@@ -4622,13 +4762,15 @@ export class Renderer {
     color: string,
     cooldownProgress: number,
     drawIcon: () => void,
+    iconKey?: string, // set when the icon is static, so it can be cached
   ): void {
     const ctx = this.ctx;
     if (available) this.paintButtonHalo(cx, cy, r, pulse);
     this.paintButtonDisc(cx, cy, r, available, color);
     ctx.save();
     ctx.globalAlpha = available ? 1 : 0.4;
-    drawIcon();
+    if (iconKey) this.cachedAt(`icon|${iconKey}`, cx, cy, r, drawIcon);
+    else drawIcon();
     ctx.restore();
     if (!available) {
       ctx.save();
@@ -4648,6 +4790,7 @@ export class Renderer {
       jeep.buttonX, jeep.buttonY, jeep.buttonRadius, jeep.isAvailable, jeep.buttonPulse,
       JEEP_BODY_DARK, jeep.cooldownProgress,
       () => this.drawJeepRig(jeep.buttonX, jeep.buttonY + jeep.buttonRadius * 0.16, jeep.buttonRadius * 1.18, -1, 0, 0),
+      'jeep',
     );
   }
 
@@ -4671,6 +4814,7 @@ export class Renderer {
           BACKHOE_ARM_COLOR, BACKHOE_ARM_DARK, BACKHOE_BUCKET_COLOR,
         );
       },
+      'backhoe',
     );
   }
 
@@ -4694,6 +4838,7 @@ export class Renderer {
           WHEELED_EXCAVATOR_ARM_COLOR, WHEELED_EXCAVATOR_ARM_DARK, WHEELED_EXCAVATOR_BUCKET_COLOR,
         );
       },
+      'wheeledexcavator',
     );
   }
 

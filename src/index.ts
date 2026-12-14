@@ -2,6 +2,7 @@ import '@fontsource/baloo-2/latin-800.css';
 import { registerSW } from 'virtual:pwa-register';
 import { Game } from './game';
 import { Scenery } from './scenery';
+import { MAX_RENDER_DPR } from './quality';
 import {
   PwaController,
   PwaView,
@@ -124,7 +125,7 @@ function startAttractLoop(): void {
   const scenery = new Scenery();
   const t0 = performance.now();
   const frame = (now: number) => {
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = Math.min(MAX_RENDER_DPR, window.devicePixelRatio || 1);
     const w = window.innerWidth;
     const h = window.innerHeight;
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {

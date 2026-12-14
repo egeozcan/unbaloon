@@ -16,6 +16,7 @@ import { JeepManager } from './jeep';
 import { BackhoeManager } from './backhoe';
 import { WheeledExcavatorManager } from './wheeledexcavator';
 import { PurplePlaneManager } from './purpleplane';
+import { QualityGovernor } from './quality';
 import {
   NUMBER_WEIGHTS,
   VIBRATE_DURATION,
@@ -40,6 +41,7 @@ export class Game {
   private width: number = 0;
   private height: number = 0;
   private dpr: number = 1;
+  private quality: QualityGovernor | null = null;
 
   private lastTime: number = 0;
   private elapsed: number = 0;
@@ -83,7 +85,10 @@ export class Game {
   constructor(canvas: HTMLCanvasElement, onPlayAgain: () => void = () => {}) {
     this.canvas = canvas;
     this.onPlayAgain = onPlayAgain;
-    this.ctx = canvas.getContext('2d')!;
+    // Opaque: the painted sky covers every pixel, so the compositor can skip
+    // blending the canvas with the page. (First getContext call wins, so this
+    // also applies to the title screen's attract loop.)
+    this.ctx = canvas.getContext('2d', { alpha: false })!;
     this.renderer = new Renderer(this.ctx);
     this.audio = new AudioManager();
     this.session = new SessionManager();
@@ -118,6 +123,9 @@ export class Game {
 
     let dt = (now - this.lastTime) / 1000;
     this.lastTime = now;
+
+    // Drop the render resolution if this device can't keep up.
+    if (this.quality?.sample(dt)) this.handleResize();
 
     // Cap dt to avoid spiral of death after tab switch
     if (dt > 0.1) dt = 0.1;
@@ -313,23 +321,48 @@ export class Game {
     // share one soft drop shadow and one sun-lit colour grade.
     const actorCtx = this.scenery.beginActors();
     if (actorCtx) this.renderer.setContext(actorCtx);
-    // Vehicles get the per-actor toy lighting pass (volume, rim, outline).
-    const lit = <M extends { x: number; y: number; size: number; alpha: number }>(
-      m: M, draw: (m: M) => void, ground: boolean,
-    ): void => {
-      const alpha = m.alpha;
-      const scratch = actorCtx && alpha > 0 ? this.scenery.beginLitActor() : null;
-      if (!actorCtx || !scratch) {
-        draw(m);
-        return;
-      }
-      // Draw fully opaque (a view of the manager with alpha pinned to 1), then
-      // apply the fade once when stamping — overlapping parts never ghost.
-      const opaque = Object.create(m, { alpha: { value: 1 } }) as M;
-      this.renderer.setContext(scratch);
-      draw(opaque);
-      this.renderer.setContext(actorCtx);
-      this.scenery.endLitActor(actorCtx, m.x, m.y, m.size, alpha, ground);
+    // Vehicles get the toy lighting pass (volume, rim, outline). All of them are
+    // painted and lit up front in one batch (see Scenery.prepareLitActors), then
+    // stamped below in z-order.
+    type Vehicle = { x: number; y: number; size: number; alpha: number };
+    type Entry = { m: Vehicle; draw: (v: Vehicle) => void; ground: boolean };
+    const r = this.renderer;
+    const entry = <M extends Vehicle>(m: M, draw: (v: M) => void, ground: boolean): Entry =>
+      ({ m, draw: draw as (v: Vehicle) => void, ground });
+    const vehicles: Entry[] = [
+      entry(this.bulldozer, (v) => r.drawBulldozer(v), true),
+      entry(this.tractor, (v) => r.drawTractor(v), true),
+      entry(this.excavator, (v) => r.drawExcavator(v), true),
+      entry(this.firetruck, (v) => r.drawFiretruck(v, !actorCtx), true),
+      entry(this.wheelLoader, (v) => r.drawWheelLoader(v), true),
+      entry(this.jeep, (v) => r.drawJeep(v), true),
+      entry(this.backhoe, (v) => r.drawBackhoe(v), true),
+      entry(this.wheeledExcavator, (v) => r.drawWheeledExcavator(v), true),
+      entry(this.helicopter, (v) => r.drawHelicopter(v), false),
+      entry(this.plane, (v) => r.drawPlane(v), false),
+      entry(this.purplePlane, (v) => r.drawPurplePlane(v), false),
+    ];
+    const drawOf = new Map(vehicles.map(e => [e.m, e.draw]));
+    let batched = false;
+    if (actorCtx) {
+      batched = this.scenery.prepareLitActors(
+        vehicles
+          .filter(({ m }) => m.alpha > 0)
+          .map(({ m, draw, ground }) => ({
+            key: m, x: m.x, y: m.y, size: m.size, alpha: m.alpha, ground,
+            paint: (scratch: CanvasRenderingContext2D) => {
+              // Draw fully opaque (a view of the manager with alpha pinned to 1);
+              // the fade is applied once when stamping, so parts never ghost.
+              r.setContext(scratch);
+              draw(Object.create(m, { alpha: { value: 1 } }) as Vehicle);
+            },
+          })),
+      );
+      r.setContext(actorCtx);
+    }
+    const lit = (m: Vehicle): void => {
+      if (batched && m.alpha > 0 && this.scenery.stampLitActor(actorCtx!, m)) return;
+      drawOf.get(m)!(m);
     };
 
     // The skywriter ribbon sits behind balloons so its delayed marks stay readable
@@ -344,39 +377,39 @@ export class Game {
 
     // Bulldozer is a ground vehicle — it rides just above the balloons (so its
     // blade reads against the balloon it's shoving) but below the aircraft.
-    lit(this.bulldozer, (v) => this.renderer.drawBulldozer(v), true);
+    lit(this.bulldozer);
 
     // Tractor is a ground vehicle too — drawn over the balloons so its trailer
     // deck cradles the loaded ones, but below the aircraft.
-    lit(this.tractor, (v) => this.renderer.drawTractor(v), true);
+    lit(this.tractor);
 
     // Excavator is a ground vehicle as well — drawn over the balloons so its arm
     // and bucket read against the balloon it's gripping (alpha 0 when not out, so it
     // simply doesn't draw then).
-    lit(this.excavator, (v) => this.renderer.drawExcavator(v), true);
+    lit(this.excavator);
 
     // Fire truck is a ground vehicle too — drawn over the balloons so its water jet
     // reads against the balloons it is wetting (alpha 0 when not out).
-    lit(this.firetruck, (v) => this.renderer.drawFiretruck(v, !actorCtx), true);
+    lit(this.firetruck);
 
     // Wheel loader is a ground vehicle as well — drawn over the balloons so its bucket
     // reads against the balloon it is shoving (alpha 0 when not out).
-    lit(this.wheelLoader, (v) => this.renderer.drawWheelLoader(v), true);
+    lit(this.wheelLoader);
 
     // New ground toys share the same over-balloon layer so their bumper, scoop, and
     // swinging buckets remain legible against the balloons they touch.
-    lit(this.jeep, (v) => this.renderer.drawJeep(v), true);
-    lit(this.backhoe, (v) => this.renderer.drawBackhoe(v), true);
-    lit(this.wheeledExcavator, (v) => this.renderer.drawWheeledExcavator(v), true);
+    lit(this.jeep);
+    lit(this.backhoe);
+    lit(this.wheeledExcavator);
 
     // Darts and helicopter ride above the balloons
     this.renderer.drawDarts(this.helicopter.darts);
-    lit(this.helicopter, (v) => this.renderer.drawHelicopter(v), false);
+    lit(this.helicopter);
 
     // Missiles and both planes ride above the balloons too.
     this.renderer.drawMissiles(this.plane.missiles);
-    lit(this.plane, (v) => this.renderer.drawPlane(v), false);
-    lit(this.purplePlane, (v) => this.renderer.drawPurplePlane(v), false);
+    lit(this.plane);
+    lit(this.purplePlane);
 
 
     // Surprise events above balloons (bubbles)
@@ -903,11 +936,13 @@ export class Game {
   }
 
   private handleResize(): void {
-    this.dpr = window.devicePixelRatio || 1;
+    const native = window.devicePixelRatio || 1;
+    if (!this.quality || this.quality.nativeDpr !== native) this.quality = new QualityGovernor(native);
+    this.dpr = this.quality.dpr;
     this.width = window.innerWidth;
     this.height = window.innerHeight;
-    this.canvas.width = this.width * this.dpr;
-    this.canvas.height = this.height * this.dpr;
+    this.canvas.width = Math.round(this.width * this.dpr);
+    this.canvas.height = Math.round(this.height * this.dpr);
     this.surprise.setScreenSize(this.width, this.height);
     this.helicopter.setScreenSize(this.width, this.height);
     this.plane.setScreenSize(this.width, this.height);

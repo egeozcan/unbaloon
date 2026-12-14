@@ -10,7 +10,7 @@
 // All DOM use is guarded: under vitest (no `document`) `Scenery.supported` is
 // false and callers fall back to the plain gradient path.
 
-import { createPanelShadedContext } from './panelShading';
+import { createPanelShadedContext, PaintBounds } from './panelShading';
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -133,6 +133,87 @@ interface Bird {
   phase: number;
 }
 
+/** One vehicle queued for the batched lighting pass. */
+export interface LitActorItem {
+  key: object; // identifies the actor across frames (footprint prediction)
+  x: number;
+  y: number;
+  size: number;
+  alpha: number;
+  ground: boolean;
+  /** Draw the actor fully opaque, in CSS px, into the given context. */
+  paint: (ctx: Ctx) => void;
+}
+
+interface LitCell {
+  item: LitActorItem;
+  // Screen-space (CSS px) origin of the cell's window onto the scene.
+  x0: number;
+  y0: number;
+  // Cell rect in the atlas, device px.
+  ax: number;
+  ay: number;
+  aw: number;
+  ah: number;
+  k: number; // rim offset, CSS px
+  o: number; // outline offset, CSS px
+  empty: boolean;
+}
+
+interface Footprint {
+  l: number;
+  t: number;
+  r: number;
+  b: number;
+}
+
+interface LitAtlas {
+  c: HTMLCanvasElement; // full-res: every lit actor, each in its own cell
+  g: Ctx;
+  shaded: Ctx; // panel-shading + bounds-tracking view of g
+  bounds: PaintBounds;
+  eo: HTMLCanvasElement; // half-res outlines
+  eog: Ctx;
+  e2: HTMLCanvasElement; // half-res rim-band work buffer
+  e2g: Ctx;
+  r: HTMLCanvasElement; // half-res collected rim bands
+  rg: Ctx;
+}
+
+function makeLitAtlas(): LitAtlas | null {
+  const c = makeCanvas(1, 1);
+  const eo = makeCanvas(1, 1);
+  const e2 = makeCanvas(1, 1);
+  const r = makeCanvas(1, 1);
+  const g = c.getContext('2d');
+  const eog = eo.getContext('2d');
+  const e2g = e2.getContext('2d');
+  const rg = r.getContext('2d');
+  if (!g || !eog || !e2g || !rg) return null;
+  const bounds = new PaintBounds();
+  return { c, g, shaded: createPanelShadedContext(g, bounds), bounds, eo, eog, e2, e2g, r, rg };
+}
+
+/**
+ * Make the atlas at least w×h device px (half-res buffers to match). Grows
+ * with slack so moving actors don't reallocate every frame; shrinks when far
+ * too big (memory matters on tablets).
+ */
+function sizeLitAtlas(atlas: LitAtlas, w: number, h: number, dpr: number, es: number): void {
+  const { c } = atlas;
+  const tooSmall = c.width < w || c.height < h;
+  const tooBig = c.width * c.height > w * h * 3 && c.width * c.height > 1 << 20;
+  if (!tooSmall && !tooBig) return;
+  c.width = Math.ceil(Math.max(w, 1) * (tooSmall ? 1.1 : 1.05));
+  c.height = Math.ceil(Math.max(h, 1) * (tooSmall ? 1.25 : 1.1));
+  const hw = Math.ceil((c.width * es) / dpr) + 2;
+  const hh = Math.ceil((c.height * es) / dpr) + 2;
+  for (const b of [atlas.eo, atlas.e2, atlas.r]) {
+    b.width = hw;
+    b.height = hh;
+  }
+}
+
 export class Scenery {
   static get supported(): boolean {
     return typeof document !== 'undefined' && typeof document.createElement === 'function';
@@ -163,12 +244,10 @@ export class Scenery {
   private blur: HTMLCanvasElement | null = null;
   private blurCtx: Ctx | null = null;
   private grade: CanvasGradient | null = null;
-  // Per-actor "toy" lighting pass (vehicles): full-res scratch + half-res edge buffers.
-  private litCanvas: HTMLCanvasElement | null = null;
-  private litCtx: Ctx | null = null;
-  private litShaded: Ctx | null = null;
-  private edgeCanvas: HTMLCanvasElement | null = null;
-  private edgeCtx: Ctx | null = null;
+  // Batched "toy" lighting pass for vehicles (see prepareLitActors).
+  private litAtlas: LitAtlas | null = null;
+  private litCells = new Map<object, LitCell>();
+  private litFootprints = new Map<object, Footprint>();
   private lastTime = -1;
 
   resize(w: number, h: number, dpr: number): void {
@@ -282,135 +361,281 @@ export class Scenery {
   }
 
   /**
-   * Begin drawing one lit actor (a vehicle). Returns a cleared scratch context in
-   * CSS-px space; draw the actor into it, then call `endLitActor`.
+   * Paint and light every vehicle for this frame in one batch: each is drawn
+   * (fully opaque) into its own cell of a shared atlas, then the lighting passes
+   * — a top-lit volume gradient, a soft ink outline, a warm rim on sun-facing
+   * edges and a cool occlusion edge opposite — run once over the whole atlas.
+   * Call `stampLitActor` afterwards, in z-order, to place each one.
+   *
+   * Why batched: browsers (WebKit especially) pay a fixed synchronisation cost
+   * whenever a canvas that changed is drawn from. Lighting each vehicle in its
+   * own buffers costs a handful of those per vehicle; the atlas costs a
+   * handful per frame. Cells are sized from each actor's footprint last frame
+   * (plus room to move); an actor that outgrows its cell triggers a re-layout.
+   *
+   * Returns false when offscreen buffers are unavailable (draw directly then).
    */
-  beginLitActor(): Ctx | null {
-    const c = this.litCanvas;
-    const g = this.litCtx;
-    if (!c || !g) return null;
-    if (!this.litShaded) this.litShaded = createPanelShadedContext(g);
-    g.setTransform(1, 0, 0, 1, 0, 0);
-    g.globalCompositeOperation = 'source-over';
-    g.globalAlpha = 1;
-    g.clearRect(0, 0, c.width, c.height);
-    g.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
-    return this.litShaded;
-  }
+  prepareLitActors(items: LitActorItem[]): boolean {
+    this.litCells.clear();
+    if (!Scenery.supported || !this.layer) return false;
+    if (items.length === 0) return true;
+    const atlas = this.litAtlas ?? (this.litAtlas = makeLitAtlas());
+    if (!atlas) return false;
+    const { dpr } = this;
+    const es = Math.max(1, Math.min(dpr, 2) * 0.5); // half-res buffers: px per CSS px
+    const sc = es / dpr; // atlas px → half-res px
 
-  /**
-   * Light the actor just drawn into the scratch buffer and stamp it into `dest`
-   * (the actor layer): a top-lit volume gradient, a warm rim on sun-facing edges,
-   * a cool occlusion edge on the shadow side, and a soft ink outline. The effect
-   * passes are limited to a box of `reach` CSS px around (cx, cy).
-   */
-  endLitActor(dest: Ctx, cx: number, cy: number, size: number, alpha: number, ground: boolean): void {
-    const c = this.litCanvas;
-    const g = this.litCtx;
-    const e = this.edgeCanvas;
-    const eg = this.edgeCtx;
-    if (!c || !g || !e || !eg) return;
-    const { dpr, w, h } = this;
-    const ew = e.width;
-    const eh = e.height;
-    const es = ew / w; // edge buffer scale (device px per CSS px)
+    let cells: LitCell[] = [];
+    for (let attempt = 0; attempt < 2; attempt++) {
+      cells = this.layoutLitCells(items, atlas);
+      const { c, g, shaded, bounds } = atlas;
+      g.setTransform(1, 0, 0, 1, 0, 0);
+      g.globalCompositeOperation = 'source-over';
+      g.globalAlpha = 1;
+      g.clearRect(0, 0, c.width, c.height);
+      let misfit = false;
+      for (const cell of cells) {
+        const it = cell.item;
+        g.save();
+        g.beginPath();
+        g.rect(cell.ax, cell.ay, cell.aw, cell.ah);
+        g.clip();
+        g.setTransform(dpr, 0, 0, dpr, cell.ax - cell.x0 * dpr, cell.ay - cell.y0 * dpr);
+        bounds.reset();
+        it.paint(shaded);
+        g.restore();
+        if (bounds.empty) {
+          cell.empty = true;
+          this.litFootprints.delete(it.key);
+          continue;
+        }
+        if (bounds.full) continue; // extent unknowable — keep the prediction
+        const inset = (cell.k + cell.o + 2) * dpr;
+        if (bounds.x0 < cell.ax + inset || bounds.y0 < cell.ay + inset
+          || bounds.x1 > cell.ax + cell.aw - inset || bounds.y1 > cell.ay + cell.ah - inset) {
+          misfit = true;
+        }
+        // Footprint relative to the actor's position, for next frame's layout.
+        const ox = cell.x0 - cell.ax / dpr - it.x;
+        const oy = cell.y0 - cell.ay / dpr - it.y;
+        this.litFootprints.set(it.key, {
+          l: bounds.x0 / dpr + ox,
+          t: bounds.y0 / dpr + oy,
+          r: bounds.x1 / dpr + ox,
+          b: bounds.y1 / dpr + oy,
+        });
+      }
+      if (!misfit) break;
+    }
+
+    const { c, g, eo, eog, e2, e2g, r, rg } = atlas;
+    const AW = c.width;
+    const AH = c.height;
 
     // 1) Volume: light falls from above — brighter tops, deeper undersides.
     g.save();
     g.globalCompositeOperation = 'source-atop';
-    const vol = g.createLinearGradient(0, cy - size * 0.75, 0, cy + size * 0.6);
-    vol.addColorStop(0, 'rgba(255, 250, 235, 0.22)');
-    vol.addColorStop(0.45, 'rgba(255, 255, 255, 0)');
-    vol.addColorStop(1, 'rgba(18, 26, 70, 0.24)');
-    g.fillStyle = vol;
-    g.fillRect(0, 0, w, h);
+    for (const cell of cells) {
+      if (cell.empty) continue;
+      const { y, size } = cell.item;
+      g.setTransform(dpr, 0, 0, dpr, cell.ax - cell.x0 * dpr, cell.ay - cell.y0 * dpr);
+      const vol = g.createLinearGradient(0, y - size * 0.75, 0, y + size * 0.6);
+      vol.addColorStop(0, 'rgba(255, 250, 235, 0.22)');
+      vol.addColorStop(0.45, 'rgba(255, 255, 255, 0)');
+      vol.addColorStop(1, 'rgba(18, 26, 70, 0.24)');
+      g.fillStyle = vol;
+      g.fillRect(cell.x0, cell.y0, cell.aw / dpr, cell.ah / dpr);
+    }
     g.restore();
 
-    // Silhouette edge band: S minus S shifted by (dx, dy) leaves the edges facing
-    // away from the shift. Built in the (half-res, so soft) edge buffer over the
-    // whole frame — long rigs like the tractor's trailer get it end to end.
-    const k = Math.max(1.2, size * 0.022);
-    const edgeBand = (dx: number, dy: number, color: string): void => {
-      eg.setTransform(1, 0, 0, 1, 0, 0);
-      eg.globalCompositeOperation = 'source-over';
-      eg.clearRect(0, 0, ew, eh);
-      eg.drawImage(c, 0, 0, ew, eh);
-      eg.globalCompositeOperation = 'destination-out';
-      eg.drawImage(c, dx * es, dy * es, ew, eh);
-      eg.globalCompositeOperation = 'source-in';
-      eg.fillStyle = color;
-      eg.fillRect(0, 0, ew, eh);
-      g.save();
-      g.setTransform(1, 0, 0, 1, 0, 0);
-      g.globalCompositeOperation = 'source-atop';
-      g.drawImage(e, 0, 0, c.width, c.height);
-      g.restore();
+    // Each cell's content sits at least (k + o) inside its cell, so shifted
+    // copies below never carry paint into a neighbouring cell.
+    const tap = (ctx: Ctx, cell: LitCell, dx: number, dy: number): void => {
+      ctx.drawImage(c, cell.ax, cell.ay, cell.aw, cell.ah,
+        cell.ax * sc + dx * es, cell.ay * sc + dy * es, cell.aw * sc, cell.ah * sc);
     };
-    // Warm rim where surfaces face the sun (upper right).
-    edgeBand(-k, k, 'rgba(255, 246, 214, 0.7)');
-    // Cool occlusion on the edges turned away from it (lower left).
-    edgeBand(k * 0.8, -k * 0.8, 'rgba(16, 24, 60, 0.3)');
 
     // 2) Outline in a deepened tone of the neighbouring paint (not flat black):
-    //    dilate the coloured actor with four diagonal taps, then darken it.
-    const o = Math.max(0.75, size * 0.007);
-    eg.setTransform(1, 0, 0, 1, 0, 0);
-    eg.globalCompositeOperation = 'source-over';
-    eg.clearRect(0, 0, ew, eh);
-    for (const [dx, dy] of [[-o, -o], [o, -o], [-o, o], [o, o]]) {
-      eg.drawImage(c, dx * es, dy * es, ew, eh);
+    //    dilate each actor with four diagonal taps, then darken the lot.
+    eog.setTransform(1, 0, 0, 1, 0, 0);
+    eog.globalCompositeOperation = 'source-over';
+    eog.clearRect(0, 0, eo.width, eo.height);
+    for (const cell of cells) {
+      if (cell.empty) continue;
+      const o = cell.o;
+      tap(eog, cell, -o, -o);
+      tap(eog, cell, o, -o);
+      tap(eog, cell, -o, o);
+      tap(eog, cell, o, o);
     }
-    eg.globalCompositeOperation = 'source-atop';
-    eg.fillStyle = 'rgba(14, 18, 44, 0.5)';
-    eg.fillRect(0, 0, ew, eh);
+    eog.globalCompositeOperation = 'source-atop';
+    eog.fillStyle = 'rgba(14, 18, 44, 0.5)';
+    eog.fillRect(0, 0, eo.width, eo.height);
+    eog.globalCompositeOperation = 'source-over';
 
+    // 3) Silhouette edge bands: S minus S shifted by (dx, dy) leaves the edges
+    //    facing away from the shift — a subset of S, so they are laid over the
+    //    stamped actor. Both bands collect in `r`.
+    rg.setTransform(1, 0, 0, 1, 0, 0);
+    rg.globalCompositeOperation = 'source-over';
+    rg.clearRect(0, 0, r.width, r.height);
+    e2g.setTransform(1, 0, 0, 1, 0, 0);
+    const band = (fx: number, fy: number, color: string): void => {
+      e2g.globalCompositeOperation = 'source-over';
+      e2g.clearRect(0, 0, e2.width, e2.height);
+      e2g.drawImage(c, 0, 0, AW, AH, 0, 0, AW * sc, AH * sc);
+      e2g.globalCompositeOperation = 'destination-out';
+      for (const cell of cells) {
+        if (!cell.empty) tap(e2g, cell, fx * cell.k, fy * cell.k);
+      }
+      e2g.globalCompositeOperation = 'source-in';
+      e2g.fillStyle = color;
+      e2g.fillRect(0, 0, e2.width, e2.height);
+      e2g.globalCompositeOperation = 'source-over';
+      rg.drawImage(e2, 0, 0);
+    };
+    // Warm rim where surfaces face the sun (upper right).
+    band(-1, 1, 'rgba(255, 246, 214, 0.7)');
+    // Cool occlusion on the edges turned away from it (lower left).
+    band(0.8, -0.8, 'rgba(16, 24, 60, 0.3)');
+
+    for (const cell of cells) this.litCells.set(cell.item.key, cell);
+    return true;
+  }
+
+  /**
+   * Stamp a vehicle lit by the last `prepareLitActors` into `dest` (the actor
+   * layer). Returns false if it wasn't prepared (caller draws it directly).
+   */
+  stampLitActor(dest: Ctx, key: object): boolean {
+    const cell = this.litCells.get(key);
+    const atlas = this.litAtlas;
+    if (!cell || !atlas) return false;
+    const { x, y, size, alpha, ground } = cell.item;
+    if (cell.empty) {
+      this.drawGroundDressing(dest, x, y, size, alpha, ground);
+      return true;
+    }
+    const { dpr } = this;
+    const sc = Math.max(1, Math.min(dpr, 2) * 0.5) / dpr;
+    const dx = cell.x0 * dpr;
+    const dy = cell.y0 * dpr;
     dest.save();
     dest.setTransform(1, 0, 0, 1, 0, 0);
     dest.globalCompositeOperation = 'source-over';
-    // Fades apply once to the finished actor, so parts never ghost through each other.
+    // Fades apply per pass to the finished actor, so parts never ghost through
+    // each other.
     dest.globalAlpha = Math.max(0, Math.min(1, alpha));
-    if (ground) {
-      // Soft contact shadow pooled under the wheels/tracks.
-      const gx = (cx - size * 0.04) * dpr;
-      const gy = (cy + size * 0.43) * dpr;
-      const rx = size * 0.62 * dpr;
-      const ry = size * 0.09 * dpr;
-      dest.save();
-      dest.translate(gx, gy);
-      dest.scale(1, ry / rx);
-      const cs = dest.createRadialGradient(0, 0, 0, 0, 0, rx);
-      cs.addColorStop(0, 'rgba(18, 40, 24, 0.5)');
-      cs.addColorStop(0.6, 'rgba(18, 40, 24, 0.24)');
-      cs.addColorStop(1, 'rgba(18, 40, 24, 0)');
-      dest.fillStyle = cs;
-      dest.beginPath();
-      dest.arc(0, 0, rx, 0, Math.PI * 2);
-      dest.fill();
-      dest.restore();
-    }
-    dest.drawImage(e, 0, 0, c.width, c.height);
-    dest.drawImage(c, 0, 0);
-    if (ground) {
-      // A few grass blades in front of the wheels seat the vehicle in the meadow.
-      dest.setTransform(dpr, 0, 0, dpr, 0, 0);
-      const by = cy + size * 0.45;
-      const n = 9;
-      for (let i = 0; i < n; i++) {
-        const u = (i + 0.5) / n;
-        const bx = cx + (u - 0.5) * size * 1.05 + Math.sin(i * 12.9) * size * 0.03;
-        const bh = size * (0.06 + 0.05 * Math.abs(Math.sin(i * 7.3)));
-        const lean = Math.sin(i * 3.1) * bh * 0.4;
-        const bw = size * 0.012;
-        dest.fillStyle = i % 3 === 0 ? 'rgba(150, 214, 96, 0.95)' : i % 3 === 1 ? 'rgba(96, 176, 70, 0.95)' : 'rgba(64, 142, 60, 0.95)';
-        dest.beginPath();
-        dest.moveTo(bx - bw, by);
-        dest.quadraticCurveTo(bx + lean * 0.4, by - bh * 0.6, bx + lean, by - bh);
-        dest.quadraticCurveTo(bx + lean * 0.4 + bw * 0.3, by - bh * 0.6, bx + bw, by);
-        dest.closePath();
-        dest.fill();
-      }
-    }
+    if (ground) this.drawContactShadow(dest, x, y, size);
+    const hx = cell.ax * sc;
+    const hy = cell.ay * sc;
+    const hw = cell.aw * sc;
+    const hh = cell.ah * sc;
+    dest.drawImage(atlas.eo, hx, hy, hw, hh, dx, dy, cell.aw, cell.ah);
+    dest.drawImage(atlas.c, cell.ax, cell.ay, cell.aw, cell.ah, dx, dy, cell.aw, cell.ah);
+    dest.drawImage(atlas.r, hx, hy, hw, hh, dx, dy, cell.aw, cell.ah);
+    if (ground) this.drawGrassBlades(dest, x, y, size);
     dest.restore();
+    return true;
+  }
+
+  /**
+   * Assign each item an atlas cell (shelf packing) from its predicted
+   * footprint, and make sure the atlas buffers are big enough.
+   */
+  private layoutLitCells(items: LitActorItem[], atlas: LitAtlas): LitCell[] {
+    const { dpr } = this;
+    const maxW = Math.max(256, Math.ceil(this.w * dpr));
+    const cells: LitCell[] = [];
+    let sx = 0;
+    let sy = 0;
+    let shelfH = 0;
+    let usedW = 0;
+    // Tallest first keeps the shelves tight.
+    const planned = items.map(item => {
+      const { x, y, size } = item;
+      const k = Math.max(1.2, size * 0.022);
+      const o = Math.max(0.75, size * 0.007);
+      const pad = Math.ceil(k + o + 4);
+      const fp = this.litFootprints.get(item.key);
+      const m = Math.max(6, size * 0.06); // room to move before a re-layout
+      const pr = fp
+        ? { l: fp.l - m, t: fp.t - m, r: fp.r + m, b: fp.b + m }
+        : { l: -size * 1.6, t: -size * 1.3, r: size * 1.6, b: size * 1.1 };
+      const x0 = Math.floor(x + pr.l - pad);
+      const y0 = Math.floor(y + pr.t - pad);
+      const aw = Math.min(maxW, Math.ceil((Math.ceil(x + pr.r + pad) - x0) * dpr));
+      const ah = Math.ceil((Math.ceil(y + pr.b + pad) - y0) * dpr);
+      return { item, x0, y0, aw, ah, k, o };
+    });
+    planned.sort((a, b) => b.ah - a.ah);
+    for (const { item, x0, y0, aw, ah, k, o } of planned) {
+      if (sx > 0 && sx + aw > maxW) {
+        sx = 0;
+        sy += shelfH + 2;
+        shelfH = 0;
+      }
+      cells.push({ item, x0, y0, ax: sx, ay: sy, aw, ah, k, o, empty: false });
+      sx += aw + 2;
+      usedW = Math.max(usedW, sx);
+      shelfH = Math.max(shelfH, ah);
+    }
+    sizeLitAtlas(atlas, usedW, sy + shelfH, dpr, Math.max(1, Math.min(dpr, 2) * 0.5));
+    return cells;
+  }
+
+  /** Ground dressing alone, for an actor that painted nothing measurable. */
+  private drawGroundDressing(dest: Ctx, cx: number, cy: number, size: number, alpha: number, ground: boolean): void {
+    if (!ground) return;
+    dest.save();
+    dest.setTransform(1, 0, 0, 1, 0, 0);
+    dest.globalAlpha = Math.max(0, Math.min(1, alpha));
+    this.drawContactShadow(dest, cx, cy, size);
+    this.drawGrassBlades(dest, cx, cy, size);
+    dest.restore();
+  }
+
+  /** Soft contact shadow pooled under the wheels/tracks (dest in device px). */
+  private drawContactShadow(dest: Ctx, cx: number, cy: number, size: number): void {
+    const dpr = this.dpr;
+    const gx = (cx - size * 0.04) * dpr;
+    const gy = (cy + size * 0.43) * dpr;
+    const rx = size * 0.62 * dpr;
+    const ry = size * 0.09 * dpr;
+    dest.save();
+    dest.translate(gx, gy);
+    dest.scale(1, ry / rx);
+    const cs = dest.createRadialGradient(0, 0, 0, 0, 0, rx);
+    cs.addColorStop(0, 'rgba(18, 40, 24, 0.5)');
+    cs.addColorStop(0.6, 'rgba(18, 40, 24, 0.24)');
+    cs.addColorStop(1, 'rgba(18, 40, 24, 0)');
+    dest.fillStyle = cs;
+    dest.beginPath();
+    dest.arc(0, 0, rx, 0, Math.PI * 2);
+    dest.fill();
+    dest.restore();
+  }
+
+  /** A few grass blades in front of the wheels seat the vehicle in the meadow. */
+  private drawGrassBlades(dest: Ctx, cx: number, cy: number, size: number): void {
+    const dpr = this.dpr;
+    dest.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const by = cy + size * 0.45;
+    const n = 9;
+    for (let i = 0; i < n; i++) {
+      const u = (i + 0.5) / n;
+      const bx = cx + (u - 0.5) * size * 1.05 + Math.sin(i * 12.9) * size * 0.03;
+      const bh = size * (0.06 + 0.05 * Math.abs(Math.sin(i * 7.3)));
+      const lean = Math.sin(i * 3.1) * bh * 0.4;
+      const bw = size * 0.012;
+      dest.fillStyle = i % 3 === 0 ? 'rgba(150, 214, 96, 0.95)' : i % 3 === 1 ? 'rgba(96, 176, 70, 0.95)' : 'rgba(64, 142, 60, 0.95)';
+      dest.beginPath();
+      dest.moveTo(bx - bw, by);
+      dest.quadraticCurveTo(bx + lean * 0.4, by - bh * 0.6, bx + lean, by - bh);
+      dest.quadraticCurveTo(bx + lean * 0.4 + bw * 0.3, by - bh * 0.6, bx + bw, by);
+      dest.closePath();
+      dest.fill();
+    }
   }
 
   /** Screen-space finishing: lens flare, light leak, vignette. */
@@ -1258,12 +1483,16 @@ export class Scenery {
     this.shadowCtx = this.shadow.getContext('2d');
     this.blur = makeCanvas(w / 4, h / 4);
     this.blurCtx = this.blur.getContext('2d');
-    this.litCanvas = makeCanvas(w * dpr, h * dpr);
-    this.litCtx = this.litCanvas.getContext('2d');
-    this.litShaded = null;
-    const es = Math.max(1, Math.min(dpr, 2) * 0.5); // never coarser than CSS px
-    this.edgeCanvas = makeCanvas(w * es, h * es);
-    this.edgeCtx = this.edgeCanvas.getContext('2d');
+    // Lit-actor atlas is resolution-dependent: drop it (zeroing the buffers so
+    // Safari releases their memory now rather than at GC) and rebuild lazily.
+    if (this.litAtlas) {
+      for (const b of [this.litAtlas.c, this.litAtlas.eo, this.litAtlas.e2, this.litAtlas.r]) {
+        b.width = 0;
+        b.height = 0;
+      }
+    }
+    this.litAtlas = null;
+    this.litCells.clear();
 
     const g = this.layerCtx!.createLinearGradient(w, 0, 0, h);
     g.addColorStop(0, 'rgba(255, 228, 170, 0.16)'); // warm key from the sun
