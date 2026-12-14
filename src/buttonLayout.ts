@@ -5,15 +5,9 @@ import {
   HELI_BUTTON_MAX_RADIUS,
 } from './constants';
 
-// The six vehicle spawn buttons (helicopter, plane, bulldozer, tractor, excavator,
-// firefighter) form one vertical column down the left edge — index 0 = top
-// (helicopter). The column is anchored at screen centre, matching the original
-// two-button placement on normal screens, but slides up just enough to keep every
-// button (touch target included) on-screen on short / landscape viewports, so no
-// button is ever clipped or unreachable. Centralised here so all six managers stay
-// in lockstep.
-
-export const VEHICLE_BUTTON_COUNT = 6;
+// Size both columns for the taller left side, from helicopter to grader.
+// The six paired rows stay aligned even when the height limits their radius.
+export const VEHICLE_BUTTON_COUNT = 7;
 
 const TOUCH_SCALE = 1.25; // buttons use a 1.25× touch radius (see buttonHitTest)
 // Centre-to-centre spacing is 2×TOUCH_SCALE×r plus a small constant gap, so
@@ -22,6 +16,17 @@ const TOUCH_SCALE = 1.25; // buttons use a 1.25× touch radius (see buttonHitTes
 // holds by construction, leaving the radius free to shrink to fit the height.
 const BTN_GAP = 2;        // CSS px clear space between adjacent touch targets
 const MARGIN_Y = 6;       // CSS px breathing room above the top / below the bottom button
+
+// Both columns share one canvas. Read its cutout insets on resize, never while
+// drawing a frame or hit-testing. Mirror the deeper inset to keep both sides even.
+let sideInset = 0;
+export function updateButtonInsets(canvas: HTMLCanvasElement): void {
+  const style = getComputedStyle(canvas);
+  sideInset = Math.max(
+    parseFloat(style.getPropertyValue('--safe-left')) || 0,
+    parseFloat(style.getPropertyValue('--safe-right')) || 0,
+  );
+}
 
 function slotFor(r: number): number {
   return 2 * TOUCH_SCALE * r + BTN_GAP;
@@ -43,7 +48,8 @@ export function vehicleButtonRadius(width: number, height: number): number {
 }
 
 export function vehicleButtonX(width: number, height: number): number {
-  return HELI_BUTTON_MARGIN + vehicleButtonRadius(width, height);
+  const r = vehicleButtonRadius(width, height);
+  return Math.max(HELI_BUTTON_MARGIN + r, sideInset + TOUCH_SCALE * r);
 }
 
 export function vehicleButtonY(index: number, width: number, height: number): number {
@@ -63,7 +69,7 @@ export function vehicleButtonY(index: number, width: number, height: number): nu
 // so all six rows align and the controls carry equal visual weight.
 // Mirrored x = the vehicle x reflected across the screen's vertical centre.
 export function effectButtonX(width: number, height: number): number {
-  return width - HELI_BUTTON_MARGIN - vehicleButtonRadius(width, height);
+  return width - vehicleButtonX(width, height);
 }
 
 export function effectButtonY(index: number, width: number, height: number): number {

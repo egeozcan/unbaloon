@@ -4,6 +4,7 @@ import { BulldozerManager } from '../bulldozer';
 import { ExcavatorManager } from '../excavator';
 import { FiretruckManager } from '../firetruck';
 import { WheelLoaderManager } from '../wheelloader';
+import { GraderManager } from '../grader';
 import { JeepManager } from '../jeep';
 import { BackhoeManager } from '../backhoe';
 import { WheeledExcavatorManager } from '../wheeledexcavator';
@@ -250,6 +251,27 @@ describe('Renderer wheel loader drawing', () => {
       expect(mock.depth()).toBe(0);
       expect(mock.minDepth()).toBe(0);
     }
+  });
+});
+
+describe('Renderer grader drawing', () => {
+  it('draws the idle and cooldown icons and the grading stroke with balanced canvas state', () => {
+    const mock = makeMockCtx();
+    const renderer = new Renderer(mock.ctx);
+    const grader = new GraderManager();
+    grader.setScreenSize(800, 600);
+    renderer.drawGrader(grader);
+    expect(mock.maxDepth()).toBe(0);
+    renderer.drawGraderButton(grader);
+    expect(mock.maxDepth()).toBeGreaterThan(0);
+    grader.spawn();
+    grader.update(0.5, [], () => {});
+    grader.bladePulse = 1;
+    renderer.drawGrader(grader);
+    grader.update(30, [], () => {});
+    renderer.drawGraderButton(grader);
+    expect(mock.depth()).toBe(0);
+    expect(mock.minDepth()).toBe(0);
   });
 });
 
