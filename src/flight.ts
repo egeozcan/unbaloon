@@ -83,6 +83,22 @@ export function flyStrafe(craft: StrafingCraft, dt: number, p: StrafeParams): bo
   return true;
 }
 
+// A craft in the player's hand: the finger has already carried it by (dx, dy), so only
+// the pose is left to work out. The nose swings round to wherever it is being carried,
+// by distance rather than time, so a trembling finger doesn't spin it.
+export function flyByHand(craft: StrafingCraft, dx: number, dy: number, dt: number): void {
+  const travelled = Math.hypot(dx, dy);
+  if (travelled > 0) {
+    craft.heading += angleDiff(craft.heading, Math.atan2(dy, dx)) * (1 - Math.exp(-travelled / 24));
+  }
+  craft.turnVel = 0;
+  craft.runAngle = craft.heading; // let go and it flies on the way it was pointing
+  // Near-vertical flight keeps whichever side is up, rather than flickering between them.
+  const sideways = Math.cos(craft.heading);
+  const side = Math.abs(sideways) > 0.2 ? sideways : craft.roll;
+  craft.roll = smoothToward(craft.roll, side >= 0 ? 1 : -1, 0.16, dt);
+}
+
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }

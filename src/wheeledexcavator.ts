@@ -21,51 +21,33 @@ import {
   WHEELED_EXCAVATOR_RETARGET_DELAY,
 } from './constants';
 import { solveTwoLinkArm } from './armKinematics';
+import { DiggerToy, type DigTarget } from './digger';
+import { angleDiff } from './flight';
 import { arrive2D, segmentPointDistance, smoothToward } from './motion';
-import { GroundToy } from './toy';
+import type { Grip } from './toy';
+
+export type { DigTarget as SwingTarget } from './digger';
 
 export type WheeledExcavatorPhase = 'seeking' | 'reaching' | 'swinging';
 
-export interface SwingTarget {
-  x: number;
-  y: number;
-  baseX: number;
-  radiusX: number;
-  radiusY: number;
-  loaded: boolean;
-  readonly dragged: boolean;
-  readonly isDraggable: boolean;
-  hitTest(px: number, py: number): boolean;
-}
-
-export class WheeledExcavatorManager extends GroundToy {
+export class WheeledExcavatorManager extends DiggerToy {
   workPhase: WheeledExcavatorPhase = 'seeking';
   facing = 1;
   houseAngle = 0;
-  elbowX = 0;
-  elbowY = 0;
-  bucketX = 0;
-  bucketY = 0;
-  bucketAngle = 0;
   bonkPulse = 0;
 
-  private held: SwingTarget | null = null;
-  private target: SwingTarget | null = null;
-  private tipX = 0;
-  private tipY = 0;
+  private target: DigTarget | null = null;
   private swingAngle = 0;
   private swingTravel = 0;
   private swingArc = 0; // how far this swing travels (rad)
   private swingDir = 1; // +1 sweeps left → over the top → right, -1 the other way
   private swingVel = 0; // rad/s, wound up from rest
   private swingRadius = 0;
-  private tipVX = 0;
-  private tipVY = 0;
   // The balloon just flung away is left alone briefly so the bucket doesn't
   // re-grab it the moment it lets go.
-  private immuneTarget: SwingTarget | null = null;
+  private immuneTarget: DigTarget | null = null;
   private immunityTimer = 0;
-  private swingHits = new Set<SwingTarget>();
+  private swingHits = new Set<DigTarget>();
 
   constructor() {
     super({
@@ -80,6 +62,9 @@ export class WheeledExcavatorManager extends GroundToy {
       accel: WHEELED_EXCAVATOR_DRIVE_ACCEL,
       groundLocal: WHEELED_EXCAVATOR_GROUND_LOCAL,
       bodyHalfRatio: WHEELED_EXCAVATOR_BODY_HALF_RATIO,
+      boomRatio: WHEELED_EXCAVATOR_BOOM_RATIO,
+      stickRatio: WHEELED_EXCAVATOR_STICK_RATIO,
+      seatRatio: 0.22,
     });
   }
 
@@ -97,18 +82,6 @@ export class WheeledExcavatorManager extends GroundToy {
     return this.y - this.size * 0.20;
   }
 
-  get boomLen(): number {
-    return this.size * WHEELED_EXCAVATOR_BOOM_RATIO;
-  }
-
-  get stickLen(): number {
-    return this.size * WHEELED_EXCAVATOR_STICK_RATIO;
-  }
-
-  get maxReach(): number {
-    return this.boomLen + this.stickLen;
-  }
-
   get gripping(): boolean {
     return this.held !== null;
   }
@@ -120,7 +93,18 @@ export class WheeledExcavatorManager extends GroundToy {
     this.snapArmToRest();
   }
 
-  update<T extends SwingTarget>(
+  // ── Being held ─────────────────────────────────────────────────────────────
+
+  protected bodyHit(px: number, py: number): boolean {
+    return this.inBox(px, py, 0.5, -0.45, 0.41);
+  }
+
+  // Let go of the bucket and the machine swings the balloon on by itself.
+  protected handBack(grip: Grip): void {
+    if (grip === 'tool' && this.held) this.windUp();
+  }
+
+  update<T extends DigTarget>(
     dt: number,
     targets: T[],
     onBonk: (target: T) => void,
@@ -136,7 +120,9 @@ export class WheeledExcavatorManager extends GroundToy {
     }
     if (this.held && !this.held.hitTest(this.held.x, this.held.y)) this.releaseHeld();
 
-    if (this.held) {
+    if (this.isToolHeld) {
+      this.swingByHand(dt, targets, onBonk, onGrab);
+    } else if (this.held) {
       this.swing(dt, targets, onBonk);
     } else {
       this.seek(dt, targets, onGrab);
@@ -147,7 +133,39 @@ export class WheeledExcavatorManager extends GroundToy {
     this.retireIfSpent();
   }
 
-  private seek<T extends SwingTarget>(dt: number, targets: T[], onGrab?: () => void): void {
+  // The player has the bucket: it picks up the first balloon it is swept across, and that
+  // balloon then bonks every other one it is swung into.
+  private swingByHand<T extends DigTarget>(
+    dt: number,
+    targets: T[],
+    onBonk: (target: T) => void,
+    onGrab?: () => void,
+  ): void {
+    const fromX = this.bucketX;
+    const fromY = this.bucketY;
+    this.followFinger(dt);
+    // The upper house leans the way the arm is pointing.
+    const lean = angleDiff(-Math.PI / 2, Math.atan2(this.tipY - this.shoulderY, this.tipX - this.shoulderX));
+    this.houseAngle = smoothToward(this.houseAngle, -Math.PI / 2 + lean, 0.12, dt);
+
+    if (this.held) {
+      this.workPhase = 'swinging';
+      const { x, y } = this.held;
+      this.carryHeld();
+      this.hitAlongSegment(x, y, this.held.x, this.held.y, targets, onBonk);
+      if (this.swingHits.size >= WHEELED_EXCAVATOR_HIT_CAP) this.letFly(onBonk);
+      return;
+    }
+    this.workPhase = 'reaching';
+    this.target = null;
+    const caught = this.touched(targets.filter(t => t !== this.immuneTarget), fromX, fromY);
+    if (!caught) return;
+    this.claimByHand(caught);
+    this.swingHits.clear();
+    onGrab?.();
+  }
+
+  private seek<T extends DigTarget>(dt: number, targets: T[], onGrab?: () => void): void {
     this.target = this.pickTarget(targets);
     if (!this.target) {
       this.workPhase = 'seeking';
@@ -167,7 +185,7 @@ export class WheeledExcavatorManager extends GroundToy {
     this.solveArm();
 
     if (
-      this.targetStillFree(this.target) &&
+      this.isFree(this.target) &&
       Math.hypot(this.bucketX - grabX, this.bucketY - grabY) <= WHEELED_EXCAVATOR_GRAB_DIST
     ) {
       this.grab(this.target);
@@ -175,7 +193,7 @@ export class WheeledExcavatorManager extends GroundToy {
     }
   }
 
-  private swing<T extends SwingTarget>(dt: number, targets: T[], onBonk: (target: T) => void): void {
+  private swing<T extends DigTarget>(dt: number, targets: T[], onBonk: (target: T) => void): void {
     if (!this.held) return;
     this.workPhase = 'swinging';
     const previousX = this.held.x;
@@ -197,13 +215,7 @@ export class WheeledExcavatorManager extends GroundToy {
     this.hitAlongSegment(previousX, previousY, this.held.x, this.held.y, targets, onBonk);
 
     if (this.swingTravel >= this.swingArc) {
-      const held = this.held as T;
-      onBonk(held);
-      this.bonkPulse = 1;
-      this.releaseHeld();
-      this.immuneTarget = held;
-      this.immunityTimer = WHEELED_EXCAVATOR_RETARGET_DELAY;
-      this.workPhase = 'seeking';
+      this.letFly(onBonk);
       // Follow through: the arm keeps its swing momentum and the eased arm
       // controller brakes it back to rest instead of snapping.
       const v = this.swingDir * this.swingVel * this.swingRadius * 0.6;
@@ -213,7 +225,18 @@ export class WheeledExcavatorManager extends GroundToy {
     }
   }
 
-  private hitAlongSegment<T extends SwingTarget>(
+  // End of the swing: one last bonk for the balloon in the bucket, and off it goes.
+  private letFly<T extends DigTarget>(onBonk: (target: T) => void): void {
+    const held = this.held as T;
+    onBonk(held);
+    this.bonkPulse = 1;
+    this.releaseHeld();
+    this.immuneTarget = held;
+    this.immunityTimer = WHEELED_EXCAVATOR_RETARGET_DELAY;
+    this.workPhase = 'seeking';
+  }
+
+  private hitAlongSegment<T extends DigTarget>(
     ax: number,
     ay: number,
     bx: number,
@@ -224,7 +247,7 @@ export class WheeledExcavatorManager extends GroundToy {
     if (!this.held || this.swingHits.size >= WHEELED_EXCAVATOR_HIT_CAP) return;
     for (const target of targets) {
       if (target === this.held || this.swingHits.has(target)) continue;
-      if (!this.targetStillFree(target)) continue;
+      if (!this.isFree(target)) continue;
       const distance = segmentPointDistance(ax, ay, bx, by, target.x, target.y);
       const reach = Math.max(target.radiusX, target.radiusY) + this.held.radiusX * 0.65;
       if (distance > reach) continue;
@@ -235,12 +258,12 @@ export class WheeledExcavatorManager extends GroundToy {
     }
   }
 
-  private pickTarget<T extends SwingTarget>(targets: T[]): T | null {
+  private pickTarget<T extends DigTarget>(targets: T[]): T | null {
     const reach = this.maxReach * WHEELED_EXCAVATOR_REACH_MARGIN;
     let best: T | null = null;
     let bestDistance = Infinity;
     for (const target of targets) {
-      if (target === this.immuneTarget || !this.targetStillFree(target)) continue;
+      if (target === this.immuneTarget || !this.isFree(target)) continue;
       const grabY = target.y - target.radiusY * 0.25;
       if (Math.abs(grabY - this.shoulderY) > reach) continue;
       const distance = Math.hypot(target.x - this.x, grabY - this.shoulderY);
@@ -252,18 +275,19 @@ export class WheeledExcavatorManager extends GroundToy {
     return best;
   }
 
-  private targetStillFree(target: SwingTarget): boolean {
-    return !target.loaded && !target.dragged && target.isDraggable && target.hitTest(target.x, target.y);
-  }
-
-  private grab(target: SwingTarget): void {
+  private grab(target: DigTarget): void {
     this.held = target;
     this.target = null;
     target.loaded = true;
     this.swingHits.clear();
+    this.brakeArm();
+    this.windUp();
+    this.carryHeld();
+  }
+
+  private windUp(): void {
     this.swingTravel = 0;
     this.swingVel = 0;
-    this.brakeArm();
     // Start the swing from wherever the arm caught the balloon and sweep up
     // over the top toward the other side.
     let start = Math.atan2(this.tipY - this.shoulderY, this.tipX - this.shoulderX);
@@ -278,21 +302,10 @@ export class WheeledExcavatorManager extends GroundToy {
     }
     this.swingAngle = start;
     this.houseAngle = start;
-    this.carryHeld();
   }
 
-  private carryHeld(): void {
-    if (!this.held) return;
-    this.held.x = this.bucketX;
-    this.held.y = this.bucketY + this.held.radiusY * 0.22;
-    this.held.baseX = this.held.x;
-  }
-
-  private releaseHeld(): void {
-    if (this.held) {
-      this.held.loaded = false;
-      this.held = null;
-    }
+  protected releaseHeld(): void {
+    super.releaseHeld();
     this.swingHits.clear();
     this.swingTravel = 0;
     this.target = null;
@@ -303,7 +316,7 @@ export class WheeledExcavatorManager extends GroundToy {
     this.tipVY = 0;
   }
 
-  private restPoint(): [number, number] {
+  protected restPoint(): [number, number] {
     return [this.x + this.facing * this.size * 0.42, this.y - this.size * 0.60];
   }
 
@@ -335,30 +348,6 @@ export class WheeledExcavatorManager extends GroundToy {
   private clampToReach(x: number, y: number): [number, number] {
     const arm = solveTwoLinkArm(this.shoulderX, this.shoulderY, x, y, this.boomLen, this.stickLen);
     return [arm.tipX, arm.tipY];
-  }
-
-  private solveArm(): void {
-    const arm = solveTwoLinkArm(
-      this.shoulderX,
-      this.shoulderY,
-      this.tipX,
-      this.tipY,
-      this.boomLen,
-      this.stickLen,
-    );
-    this.elbowX = arm.elbowX;
-    this.elbowY = arm.elbowY;
-    this.tipX = arm.tipX;
-    this.tipY = arm.tipY;
-    this.bucketX = arm.tipX;
-    this.bucketY = arm.tipY;
-    this.bucketAngle = arm.endAngle;
-  }
-
-  private snapArmToRest(): void {
-    [this.tipX, this.tipY] = this.restPoint();
-    this.brakeArm();
-    this.solveArm();
   }
 
   protected stow(): void {

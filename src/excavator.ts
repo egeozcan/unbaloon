@@ -1,4 +1,3 @@
-import { arrive2D } from './motion';
 import {
   EXCAVATOR_LIFETIME,
   EXCAVATOR_COOLDOWN,
@@ -21,28 +20,10 @@ import {
   EXCAVATOR_CHOMP_INTERVAL,
   EXCAVATOR_DEVOUR_DELAY,
 } from './constants';
-import { solveTwoLinkArm } from './armKinematics';
-import { GroundToy } from './toy';
+import { DiggerToy, type DigTarget } from './digger';
+import { arrive2D } from './motion';
 
-// The slice of a balloon the excavator needs. Balloon satisfies this structurally,
-// so the manager stays decoupled and unit-testable with fakes. Like the tractor the
-// excavator *holds* its target, so it needs the writable position fields plus the
-// `loaded` flag it sets to claim a balloon — claiming freezes the balloon's drift
-// and excludes it from every other interaction (player taps and all other vehicles
-// skip a loaded balloon). `dragged`/`isDraggable` are read only: to skip balloons a
-// finger or the bulldozer is already holding, and the non-draggable specials (which,
-// as with the tractor, stay the player's to pop).
-export interface GrabTarget {
-  x: number;
-  y: number;
-  baseX: number;
-  radiusX: number;
-  radiusY: number;
-  loaded: boolean;
-  readonly dragged: boolean;
-  readonly isDraggable: boolean;
-  hitTest(px: number, py: number): boolean;
-}
+export type { DigTarget as GrabTarget } from './digger';
 
 // An autonomous tracked digger: summoned from its own button, it trundles along the
 // floor to get beneath the nearest reachable balloon, reaches up with a two-segment
@@ -50,29 +31,15 @@ export interface GrabTarget {
 // — the bite pops the balloon outright whatever its number (the only
 // full-pop-in-one in the game, unlike the tractor's layer-by-layer processing) —
 // then moves on to the next, roaming and working on its own, like the bulldozer.
-export class ExcavatorManager extends GroundToy {
-  private tipVX = 0;
-  private tipVY = 0;
-
-  // Arm joint positions in world space, recomputed each frame by the IK solver and
-  // read by the renderer. The bucket sits at (bucketX, bucketY).
-  elbowX: number = 0;
-  elbowY: number = 0;
-  bucketX: number = 0;
-  bucketY: number = 0;
-  bucketAngle: number = 0; // stick direction (elbow → bucket), for orienting the scoop
+export class ExcavatorManager extends DiggerToy {
   // True while a balloon is in the bucket (jaw clamped); chompPulse spikes to 1 on
   // each bite and decays, driving the renderer's jaw snap.
   gripping: boolean = false;
   chompPulse: number = 0;
 
-  private tipX: number = 0; // eased bucket-tip goal tracker (world space)
-  private tipY: number = 0;
-
-  // The balloon currently clamped in the bucket, the one being approached, and the
-  // savoring timer that runs once the catch is hauled up to the perch.
-  private held: GrabTarget | null = null;
-  private target: GrabTarget | null = null;
+  // The balloon being approached, and the savoring timer that runs once the catch is
+  // hauled up to the perch (or straight away when it is in the player's hand).
+  private target: DigTarget | null = null;
   private devourTimer: number = 0;
 
   constructor() {
@@ -88,6 +55,9 @@ export class ExcavatorManager extends GroundToy {
       accel: EXCAVATOR_DRIVE_ACCEL,
       groundLocal: EXCAVATOR_GROUND_LOCAL,
       bodyHalfRatio: EXCAVATOR_BODY_HALF_RATIO,
+      boomRatio: EXCAVATOR_BOOM_RATIO,
+      stickRatio: EXCAVATOR_STICK_RATIO,
+      seatRatio: EXCAVATOR_GRAB_RISE, // it hangs just below the scoop teeth
     });
   }
 
@@ -108,18 +78,6 @@ export class ExcavatorManager extends GroundToy {
     return this.y + EXCAVATOR_SHOULDER_DY * this.size;
   }
 
-  get boomLen(): number {
-    return this.size * EXCAVATOR_BOOM_RATIO;
-  }
-
-  get stickLen(): number {
-    return this.size * EXCAVATOR_STICK_RATIO;
-  }
-
-  get maxReach(): number {
-    return this.boomLen + this.stickLen;
-  }
-
   // Distance the tracks have rolled (the renderer's name for wheelPhase here).
   get trackPhase(): number {
     return this.wheelPhase;
@@ -129,8 +87,6 @@ export class ExcavatorManager extends GroundToy {
 
   protected deploy(): void {
     this.vel = 0;
-    this.tipVX = 0;
-    this.tipVY = 0;
     this.x = this.clampX(this.screenWidth / 2); // roll on near the centre, then seek
     this.snapArmToRest();
   }
@@ -139,12 +95,12 @@ export class ExcavatorManager extends GroundToy {
 
   // Where the bucket grips a balloon: a little above its centre, so the scoop bites
   // it from above. (Used both to aim while reaching and to seat the held balloon.)
-  private grabPointOf(b: GrabTarget): [number, number] {
+  private grabPointOf(b: DigTarget): [number, number] {
     return [b.x, b.y - EXCAVATOR_GRAB_RISE * b.radiusY];
   }
 
   // Folded-away pose when there is nothing to grab: bucket tucked up in front.
-  private restPoint(): [number, number] {
+  protected restPoint(): [number, number] {
     const s = this.size;
     return [this.x + 0.34 * s, this.y - 0.52 * s];
   }
@@ -161,12 +117,18 @@ export class ExcavatorManager extends GroundToy {
     return this.restPoint();
   }
 
+  // ── Being held ─────────────────────────────────────────────────────────────
+
+  protected bodyHit(px: number, py: number): boolean {
+    return this.inBox(px, py, 0.52, -0.32, 0.42);
+  }
+
   // ── Per-frame update ───────────────────────────────────────────────────────
 
   // `onChomp` devours a held balloon (pops it outright); `onGrab` fires once
   // when a balloon is first caught. Scans `balloons` (the free, un-loaded ones) to
   // pick the next target and tracks its held balloon by its own reference.
-  update<T extends GrabTarget>(
+  update<T extends DigTarget>(
     dt: number,
     balloons: T[],
     onChomp: (target: T) => void,
@@ -176,6 +138,47 @@ export class ExcavatorManager extends GroundToy {
 
     if (!this.tick(dt)) return;
 
+    if (this.isToolHeld) {
+      this.digByHand(dt, balloons, onChomp, onGrab);
+    } else {
+      this.dig(dt, balloons, onChomp, onGrab);
+    }
+
+    if (this.held) this.carryHeld();
+    this.gripping = this.held !== null;
+
+    this.retireIfSpent();
+  }
+
+  // The player has the bucket: it bites into the first balloon it is swept across and
+  // eats it wherever it is being held.
+  private digByHand<T extends DigTarget>(
+    dt: number,
+    balloons: T[],
+    onChomp: (target: T) => void,
+    onGrab?: () => void,
+  ): void {
+    const fromX = this.bucketX;
+    const fromY = this.bucketY;
+    this.followFinger(dt);
+    if (this.held) {
+      this.savor(dt, onChomp);
+      return;
+    }
+    this.target = null;
+    const caught = this.touched(balloons, fromX, fromY);
+    if (!caught) return;
+    this.claimByHand(caught);
+    this.devourTimer = 0;
+    onGrab?.();
+  }
+
+  private dig<T extends DigTarget>(
+    dt: number,
+    balloons: T[],
+    onChomp: (target: T) => void,
+    onGrab?: () => void,
+  ): void {
     if (this.held) {
       // Hold position, haul the catch aloft, and devour it in one big chomp.
       this.brake(dt);
@@ -193,27 +196,21 @@ export class ExcavatorManager extends GroundToy {
     if (!this.held && this.target && this.reachedTarget()) {
       this.grab(this.target as T, onGrab);
     }
-
-    if (this.held) this.carryHeld();
-    this.gripping = this.held !== null;
-
-    this.retireIfSpent();
   }
 
   // Nearest free, poppable balloon the arm can reach once the base drives in under
   // it. Reachability is judged on the *vertical* gap to the shoulder (the base
   // closes the horizontal gap), keeping the digger out of its own unreachable inner
   // dead zone and away from balloons that have risen out of reach overhead.
-  private pickTarget<T extends GrabTarget>(balloons: T[]): GrabTarget | null {
+  private pickTarget<T extends DigTarget>(balloons: T[]): DigTarget | null {
     const sx = this.shoulderX;
     const sy = this.shoulderY;
     const reach = this.maxReach * EXCAVATOR_REACH_MARGIN;
     const minReach = Math.max(0, Math.abs(this.boomLen - this.stickLen) - EXCAVATOR_GRAB_DIST);
-    let best: GrabTarget | null = null;
+    let best: DigTarget | null = null;
     let bestD = Infinity;
     for (const b of balloons) {
-      if (b.loaded || b.dragged || !b.isDraggable) continue; // claimed / a finger / a non-grabbable special
-      if (!b.hitTest(b.x, b.y)) continue;                    // only live, poppable balloons
+      if (!this.isFree(b)) continue;                         // claimed, held or not grabbable
       const gy = b.y - EXCAVATOR_GRAB_RISE * b.radiusY;
       const vert = Math.abs(gy - sy);
       if (vert > reach || vert < minReach) continue;         // unreachable height (too high, or its own dead zone)
@@ -244,27 +241,6 @@ export class ExcavatorManager extends GroundToy {
     }
   }
 
-  // Two-link inverse kinematics: place the elbow so the boom runs shoulder → elbow
-  // and the stick runs elbow → bucket (the eased tip). The shared solver clamps the
-  // tip into the reachable annulus and chooses the higher elbow silhouette.
-  private solveArm(): void {
-    const arm = solveTwoLinkArm(
-      this.shoulderX,
-      this.shoulderY,
-      this.tipX,
-      this.tipY,
-      this.boomLen,
-      this.stickLen,
-    );
-    this.elbowX = arm.elbowX;
-    this.elbowY = arm.elbowY;
-    this.tipX = arm.tipX;
-    this.tipY = arm.tipY;
-    this.bucketX = arm.tipX;
-    this.bucketY = arm.tipY;
-    this.bucketAngle = arm.endAngle;
-  }
-
   // The bucket tip has eased onto the target's grip point.
   private reachedTarget(): boolean {
     if (!this.target) return false;
@@ -273,7 +249,7 @@ export class ExcavatorManager extends GroundToy {
   }
 
   // Clamp a balloon into the bucket; the bite waits until it is hauled aloft.
-  private grab<T extends GrabTarget>(target: T, onGrab?: () => void): void {
+  private grab<T extends DigTarget>(target: T, onGrab?: () => void): void {
     this.held = target;
     this.target = null;
     target.loaded = true;
@@ -285,13 +261,17 @@ export class ExcavatorManager extends GroundToy {
   // Hold the caught balloon in the bucket: wait for the arm to haul it up to the
   // perch over the cab, savor it for the devour delay, then eat it in one big
   // chomp (Game.chompBalloon pops the balloon outright, whatever its number).
-  private crushHeld<T extends GrabTarget>(dt: number, onChomp: (t: T) => void): void {
+  private crushHeld<T extends DigTarget>(dt: number, onChomp: (t: T) => void): void {
     if (!this.held) return;
     const [hx, hy] = this.haulPoint();
     if (Math.hypot(this.bucketX - hx, this.bucketY - hy) > EXCAVATOR_GRAB_DIST) {
       this.devourTimer = 0; // still hauling aloft
       return;
     }
+    this.savor(dt, onChomp);
+  }
+
+  private savor<T extends DigTarget>(dt: number, onChomp: (t: T) => void): void {
     this.devourTimer += dt;
     if (this.devourTimer >= EXCAVATOR_DEVOUR_DELAY) {
       this.devourTimer = 0;
@@ -300,7 +280,7 @@ export class ExcavatorManager extends GroundToy {
   }
 
   // One chomp: a bite spike for the renderer, the tap, then release once popped.
-  private bite<T extends GrabTarget>(onChomp: (t: T) => void): void {
+  private bite<T extends DigTarget>(onChomp: (t: T) => void): void {
     if (!this.held) return;
     this.chompPulse = 1;
     onChomp(this.held as T);
@@ -309,30 +289,16 @@ export class ExcavatorManager extends GroundToy {
     }
   }
 
-  // Seat the held balloon in the bucket (it hangs just below the scoop teeth).
-  private carryHeld(): void {
-    if (!this.held) return;
-    this.held.x = this.bucketX;
-    this.held.y = this.bucketY + EXCAVATOR_GRAB_RISE * this.held.radiusY;
-    this.held.baseX = this.held.x;
-  }
-
-  private releaseHeld(): void {
-    if (this.held) {
-      this.held.loaded = false;
-      this.held = null;
-    }
+  protected releaseHeld(): void {
+    super.releaseHeld();
     this.devourTimer = 0;
     this.gripping = false;
   }
 
-  private snapArmToRest(): void {
-    const [rx, ry] = this.restPoint();
-    this.tipX = rx;
-    this.tipY = ry;
+  protected snapArmToRest(): void {
+    super.snapArmToRest();
     this.devourTimer = 0;
     this.chompPulse = 0;
-    this.solveArm();
   }
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────

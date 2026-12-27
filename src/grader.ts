@@ -3,7 +3,7 @@ import {
   GRADER_BLADE_DX, GRADER_BLADE_HALF, GRADER_COOLDOWN, GRADER_FADE_DURATION,
   GRADER_LIFETIME, GRADER_LIFT_DURATION, GRADER_TURN_DURATION,
 } from './constants';
-import { GroundToy } from './toy';
+import { GroundToy, type Grip } from './toy';
 
 interface Lift {
   startY: number;
@@ -84,6 +84,10 @@ export class GraderManager extends GroundToy {
     this.lifts.clear();
   }
 
+  protected gripAt(px: number, py: number): Grip | null {
+    return this.inBox(px, py, 0.5, -0.1, 0.49) ? 'body' : null;
+  }
+
   cancelLift(b: Balloon): void {
     this.lifts.delete(b);
   }
@@ -95,29 +99,37 @@ export class GraderManager extends GroundToy {
     if (!playing || this.retireIfSpent()) return;
 
     this.bladePulse = Math.max(0, this.bladePulse - dt * 4);
+    const [fromX] = this.sweepStart();
+    const from = this.bladeX + fromX - this.x;
     if (this.turnRemaining > 0) {
       this.turnRemaining = Math.max(0, this.turnRemaining - dt);
-      this.releaseSeparatedContacts();
-      return;
+      if (!this.isDriven && fromX === this.x) {
+        this.releaseSeparatedContacts();
+        return;
+      }
     }
 
-    const from = this.bladeX;
+    // Driven by the player it works the same way, except that they choose where to turn.
+    if (this.isDriven && this.dragDir !== 0 && this.dragDir !== this.direction) this.turnRound(from);
     const goal = this.direction > 0 ? this.screenWidth - this.bodyHalf : this.bodyHalf;
     this.drive(goal, dt);
     if (from !== this.bladeX) this.sweep(from, balloons, tap);
     this.releaseSeparatedContacts();
+    if (!this.isDriven && this.x === goal) this.turnRound(this.bladeX);
+  }
 
-    if (this.x === goal) {
-      this.direction *= -1;
-      this.turnRemaining = GRADER_TURN_DURATION;
-      // A balloon still touching the blade at the wall must separate before
-      // the return pass can touch it again.
-      this.turnContacts.clear();
-      for (const b of this.graded) {
-        if (this.inReach(b, this.bladeX)) this.turnContacts.add(b);
-      }
-      this.graded.clear();
+  // Begin a pass the other way, with the blade at `at`. Turning again mid-turn swings
+  // the blade back from wherever it had got to.
+  private turnRound(at: number): void {
+    this.direction *= -1;
+    this.turnRemaining = GRADER_TURN_DURATION - this.turnRemaining;
+    // A balloon still touching the blade must separate before the return pass can
+    // touch it again.
+    this.turnContacts.clear();
+    for (const b of this.graded) {
+      if (this.inReach(b, at, at)) this.turnContacts.add(b);
     }
+    this.graded.clear();
   }
 
   // Compare positions from the same frame. A balloon swaying along with the
@@ -128,11 +140,12 @@ export class GraderManager extends GroundToy {
     }
   }
 
-  private inReach(b: Balloon, from: number): boolean {
+  // Is the balloon low enough, and near the blade anywhere between `from` and `to`?
+  private inReach(b: Balloon, from: number, to = this.bladeX): boolean {
     const reach = this.size * GRADER_BLADE_HALF + b.radiusX;
     return b.y <= this.screenHeight && b.y >= this.levelY + 32 &&
       b.y + b.radiusY >= this.screenHeight - this.size * 0.4 &&
-      b.x >= Math.min(from, this.bladeX) - reach && b.x <= Math.max(from, this.bladeX) + reach;
+      b.x >= Math.min(from, to) - reach && b.x <= Math.max(from, to) + reach;
   }
 
   private sweep(from: number, balloons: Balloon[], tap: (b: Balloon) => void): void {

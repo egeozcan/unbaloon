@@ -3,6 +3,7 @@ import {
   PLANE_COOLDOWN,
   PLANE_SIZE_RATIO,
   PLANE_MIN_SIZE,
+  PLANE_GRAB_RADIUS_RATIO,
   PLANE_FADE_DURATION,
   PLANE_SPEED,
   PLANE_TURN_RATE,
@@ -22,8 +23,8 @@ import {
   MISSILE_RANGE_MIN,
   MISSILE_RANGE_MAX,
 } from './constants';
-import { flyStrafe, steer } from './flight';
-import { Toy } from './toy';
+import { flyByHand, flyStrafe, steer } from './flight';
+import { Toy, type Grip } from './toy';
 
 // Minimal shape a missile/plane needs from a balloon. Balloon satisfies this
 // structurally, so the manager stays decoupled and unit-testable with fakes.
@@ -119,6 +120,18 @@ export class PlaneManager extends Toy {
     this.roll = Math.cos(this.heading) >= 0 ? 1 : -1;
   }
 
+  // ── Being held ─────────────────────────────────────────────────────────────
+
+  protected gripAt(px: number, py: number): Grip | null {
+    return Math.hypot(px - this.x, py - this.y) <= this.size * PLANE_GRAB_RADIUS_RATIO ? 'body' : null;
+  }
+
+  protected moveTo(x: number, y: number): void {
+    const margin = this.size * 0.5;
+    this.x = Math.max(margin, Math.min(this.screenWidth - margin, x));
+    this.y = Math.max(margin, Math.min(this.screenHeight - margin, y));
+  }
+
   // ── Per-frame update ───────────────────────────────────────────────────────
 
   update<T extends MissileTarget>(
@@ -133,7 +146,9 @@ export class PlaneManager extends Toy {
     this.setFocus(focusX, focusY);
     if (!this.tick(dt)) return;
 
-    this.fly(dt);
+    const [fromX, fromY] = this.sweepStart();
+    if (this.isDriven) flyByHand(this, this.x - fromX, this.y - fromY, dt);
+    else this.fly(dt);
     this.fire(dt, targets, onFire);
     this.updateMissiles(dt, targets, onHit);
 

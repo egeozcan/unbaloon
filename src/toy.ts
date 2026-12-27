@@ -24,7 +24,13 @@ export interface ToySpec {
   slot: number;         // row within that column, 0 = top
 }
 
+// What a finger has hold of: the toy itself, to drive it around, or the working end of
+// a toy that has one — a digger's bucket, the fire truck's water cannon.
+export type Grip = 'body' | 'tool';
+
 const FADE_IN = 0.3; // seconds
+const TURN_SLACK = 6; // CSS px a finger must double back before the toy turns round
+const TOOL_HURRY = 3; // a toy pulled along by its tool goes this much faster than usual
 
 export abstract class Toy {
   state: ToyState = 'idle';
@@ -39,9 +45,17 @@ export abstract class Toy {
   protected screenWidth = 0;
   protected screenHeight = 0;
 
+  // Which way the finger is carrying the toy: +1 right, -1 left, 0 not moved yet.
+  protected dragDir = 0;
+  protected fingerX = 0;
+  protected fingerY = 0;
+
   private heldBy: number | null = null; // id of the pointer holding the toy
+  private grip: Grip | null = null;
   private gripDX = 0; // finger → grabbed point, so the toy never snaps to the finger
   private gripDY = 0;
+  private dragEdge = 0; // furthest the finger got in direction dragDir
+  private carriedFrom: [number, number] | null = null; // see sweepStart
 
   constructor(private readonly spec: ToySpec) {}
 
@@ -123,6 +137,7 @@ export abstract class Toy {
 
   spawn(): void {
     this.letGo();
+    this.carriedFrom = null;
     this.state = 'active';
     this.lifeTimer = 0;
     this.deploy();
@@ -176,30 +191,82 @@ export abstract class Toy {
   }
 
   // ── Being held ─────────────────────────────────────────────────────────────
+  //
+  // A held body stays under the finger, so while `isDriven` a toy leaves the steering
+  // to the player and just keeps its tools working. A held tool is up to the toy: it
+  // follows (pullX, pullY) in its own update.
 
   get isGrabbed(): boolean {
     return this.heldBy !== null;
   }
 
-  // Is this point on the toy? Toys that can't be picked up keep the default.
-  protected hitTest(_px: number, _py: number): boolean {
-    return false;
+  protected get isDriven(): boolean {
+    return this.grip === 'body';
   }
 
-  // Follow the finger: put the body centre at (x, y), as far as the toy can go.
-  protected moveTo(_x: number, _y: number): void {}
+  protected get isToolHeld(): boolean {
+    return this.grip === 'tool';
+  }
+
+  // Where the finger wants the point it grabbed.
+  protected get pullX(): number {
+    return this.fingerX + this.gripDX;
+  }
+
+  protected get pullY(): number {
+    return this.fingerY + this.gripDY;
+  }
+
+  // What a finger at this point would get hold of, if anything.
+  protected abstract gripAt(px: number, py: number): Grip | null;
+
+  // The point that follows the finger once grabbed.
+  protected anchor(_grip: Grip): [number, number] {
+    return [this.x, this.y];
+  }
+
+  // Put the body at (x, y), or as near as the toy can go.
+  protected abstract moveTo(x: number, y: number): void;
+
+  // The finger let go: get ready to carry on alone.
+  protected handBack(_grip: Grip): void {}
+
+  // Is the point within a box around the body centre? Extents are × size, y down.
+  protected inBox(px: number, py: number, halfWidth: number, top: number, bottom: number): boolean {
+    const dy = py - this.y;
+    return Math.abs(px - this.x) <= halfWidth * this.size && dy >= top * this.size && dy <= bottom * this.size;
+  }
 
   tryGrab(id: number, px: number, py: number): boolean {
-    if (this.state !== 'active' || this.isGrabbed || !this.hitTest(px, py)) return false;
+    if (this.state !== 'active' || this.isGrabbed) return false;
+    const grip = this.gripAt(px, py);
+    if (!grip) return false;
+    const [ax, ay] = this.anchor(grip);
     this.heldBy = id;
-    this.gripDX = this.x - px;
-    this.gripDY = this.y - py;
+    this.grip = grip;
+    this.gripDX = ax - px;
+    this.gripDY = ay - py;
+    this.fingerX = px;
+    this.fingerY = py;
+    this.dragDir = 0;
+    this.dragEdge = px;
     return true;
   }
 
   drag(id: number, px: number, py: number): boolean {
     if (this.heldBy !== id) return false;
-    this.moveTo(px + this.gripDX, py + this.gripDY);
+    this.fingerX = px;
+    this.fingerY = py;
+    if ((px - this.dragEdge) * this.dragDir > 0) {
+      this.dragEdge = px;
+    } else if (Math.abs(px - this.dragEdge) >= TURN_SLACK) {
+      this.dragDir = Math.sign(px - this.dragEdge);
+      this.dragEdge = px;
+    }
+    if (this.isDriven) {
+      this.carriedFrom ??= [this.x, this.y];
+      this.moveTo(this.pullX, this.pullY);
+    }
     return true;
   }
 
@@ -211,7 +278,19 @@ export abstract class Toy {
 
   // Let go no matter which finger is holding on.
   letGo(): void {
+    const { grip } = this;
     this.heldBy = null;
+    this.grip = null;
+    if (grip) this.handBack(grip);
+  }
+
+  // Where the body was before the finger moved it since the last frame (its present
+  // position if it didn't). A finger covers a lot of ground between frames, so tools
+  // work the whole path from here rather than jumping over the balloons on it.
+  protected sweepStart(): [number, number] {
+    const from = this.carriedFrom ?? [this.x, this.y];
+    this.carriedFrom = null;
+    return from;
   }
 }
 
@@ -253,15 +332,25 @@ export abstract class GroundToy extends Toy {
   }
 
   protected get topSpeed(): number {
-    return this.chassis.speed;
+    return this.chassis.speed * (this.isToolHeld ? TOOL_HURRY : 1);
   }
 
   protected get acceleration(): number {
-    return this.chassis.accel;
+    return this.chassis.accel * (this.isToolHeld ? TOOL_HURRY : 1);
+  }
+
+  protected moveTo(x: number): void {
+    this.rollTo(x);
+    this.vel = 0; // let go and it pulls away again from a standstill
   }
 
   // Trundle toward a goal x, accelerating and braking rather than snapping to speed.
+  // While a finger is doing the driving, the toy's own wishes don't count.
   protected drive(goalX: number, dt: number): void {
+    if (this.isDriven) {
+      this.vel = 0;
+      return;
+    }
     const m = arrive1D(this.x, this.vel, this.clampX(goalX), this.topSpeed, this.acceleration, dt);
     this.rollTo(m.pos);
     this.vel = this.x === m.pos ? m.vel : 0;
@@ -269,10 +358,23 @@ export abstract class GroundToy extends Toy {
 
   // Roll to a stop at full braking deceleration.
   protected brake(dt: number): void {
+    if (this.isDriven) {
+      this.vel = 0;
+      return;
+    }
     const v = this.vel;
     const dv = this.acceleration * dt;
     this.vel = Math.abs(v) <= dv ? 0 : v - Math.sign(v) * dv;
     this.rollTo(this.x + (v + this.vel) * 0.5 * dt);
+  }
+
+  // Keep a tool that is anchored at `pivotX` within `reach` of the finger pulling it:
+  // stand still while it can get there, drive after it when it can't.
+  protected followTool(pivotX: number, reach: number, dt: number): void {
+    const lean = this.pullX - pivotX;
+    const excess = Math.abs(lean) - reach;
+    if (excess > 0) this.drive(this.x + Math.sign(lean) * excess, dt);
+    else this.brake(dt);
   }
 
   // Move to x (never past a wall), turning the wheels by the distance covered.

@@ -108,10 +108,10 @@ describe('Game grader integration', () => {
   });
 
   it('protects remaining fingers and cancels a lift even for a drag between frames', () => {
-    const { game, b, summon } = setup();
-    summon();
+    const { game, g, b, summon } = setup();
     game.handlePointerDown(1, b.x, b.y);
     game.handlePointerDown(2, b.x, b.y);
+    summon();
     game.handlePointerMove(1, 135, 550);
     game.handlePointerUp(1);
     game.update(0.05);
@@ -120,6 +120,8 @@ describe('Game grader integration', () => {
     game.handlePointerUp(2);
     game.update(0.05);
     expect(b.number).toBe(2);
+    // With the grader itself already in hand, a press lands on the balloon.
+    game.handlePointerDown(4, g.x - g.size * 0.4, g.y);
     game.handlePointerDown(3, b.x, b.y);
     game.handlePointerMove(3, 400, 570);
     game.handlePointerUp(3);

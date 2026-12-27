@@ -13,7 +13,7 @@ import {
   JEEP_BONK_NUDGE,
 } from './constants';
 import { segmentPointDistance } from './motion';
-import { GroundToy } from './toy';
+import { GroundToy, type Grip } from './toy';
 
 export interface JeepTarget {
   x: number;
@@ -31,7 +31,6 @@ export class JeepManager extends GroundToy {
   facing = -1;
   bonkPulse = 0;
 
-  private lastDragX = 0;
   private lastBumperX = 0;
   private lastBumperY = 0;
   private touching = new Set<JeepTarget>();
@@ -74,23 +73,13 @@ export class JeepManager extends GroundToy {
     this.lastBumperY = this.bumperY;
   }
 
-  protected hitTest(px: number, py: number): boolean {
-    return Math.abs(px - this.x) <= this.size * 0.62
-      && Math.abs(py - (this.y - this.size * 0.12)) <= this.size * 0.48;
-  }
-
-  tryGrab(id: number, px: number, py: number): boolean {
-    if (!super.tryGrab(id, px, py)) return false;
-    this.lastDragX = this.x;
-    return true;
+  protected gripAt(px: number, py: number): Grip | null {
+    return this.inBox(px, py, 0.62, -0.6, 0.36) ? 'body' : null;
   }
 
   protected moveTo(x: number): void {
-    const delta = x - this.lastDragX;
-    if (Math.abs(delta) > 1) this.facing = delta >= 0 ? 1 : -1;
-    this.lastDragX = x;
-    this.rollTo(x);
-    this.vel = 0; // let go → it pulls away again from a standstill
+    if (this.dragDir !== 0) this.facing = this.dragDir;
+    super.moveTo(x);
   }
 
   update<T extends JeepTarget>(dt: number, targets: T[], onBonk: (target: T) => void): void {

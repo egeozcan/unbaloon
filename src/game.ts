@@ -47,6 +47,16 @@ interface RosterEntry {
   playSpawn: () => void;
 }
 
+// A finger holding a toy.
+interface ToyHold {
+  toy: Toy;
+  startX: number;
+  startY: number;
+  // The balloon that was under the finger too. A vehicle can cover half a balloon, so if
+  // the finger turns out to be tapping rather than driving, the balloon gets the tap.
+  under: Balloon | null;
+}
+
 export class Game {
   private canvas: HTMLCanvasElement;
   private readonly onPlayAgain: () => void;
@@ -69,6 +79,7 @@ export class Game {
 
   // Drag tracking: pointer id → drag state
   private drags: Map<number, { balloon: Balloon; startX: number; startY: number; moved: boolean }> = new Map();
+  private holds: Map<number, ToyHold> = new Map();
 
   // Session and surprise systems
   private session: SessionManager;
@@ -592,8 +603,20 @@ export class Game {
     return null;
   }
 
+  // The toy a finger at (x, y) gets hold of, if any: the topmost one, as drawn.
+  private grabToy(id: number, x: number, y: number): Toy | null {
+    for (let i = this.roster.length - 1; i >= 0; i--) {
+      const { toy } = this.roster[i];
+      if (toy.tryGrab(id, x, y)) return toy;
+    }
+    return null;
+  }
+
   private handlePointerDown(id: number, x: number, y: number): void {
-    // Vehicle spawn buttons / dragging take priority (never during the finale)
+    // A mouse button let go of outside the window never told us.
+    this.letGoOfToy(id);
+
+    // Spawn buttons take priority (never during the finale)
     if (this.finaleState === 'none') {
       for (const { toy, playSpawn } of this.roster) {
         if (toy.trySpawn(x, y)) {
@@ -601,23 +624,20 @@ export class Game {
           return;
         }
       }
-      if (this.helicopter.tryGrab(id, x, y)) {
-        return;
-      }
-      if (this.jeep.tryGrab(id, x, y)) {
-        return;
-      }
+    }
+
+    // Bubbles pop whatever else the finger lands on
+    if (this.surprise.bubbleHitTest(x, y)) this.audio.playBubbleBloop();
+
+    const toy = this.grabToy(id, x, y);
+    if (toy) {
+      this.holds.set(id, { toy, startX: x, startY: y, under: this.findBalloon(x, y) });
+      return;
     }
 
     // A tap in the play area becomes the plane's focus point.
     this.focusX = x;
     this.focusY = y;
-
-    // Check bubbles first (non-consuming)
-    const bubbleHit = this.surprise.bubbleHitTest(x, y);
-    if (bubbleHit) {
-      this.audio.playBubbleBloop();
-    }
 
     const b = this.findBalloon(x, y);
     if (b) {
@@ -651,8 +671,13 @@ export class Game {
       this.focusY = y;
     }
 
-    if (this.helicopter.drag(id, x, y)) return;
-    if (this.jeep.drag(id, x, y)) return;
+    const hold = this.holds.get(id);
+    if (hold) {
+      if (Math.hypot(x - hold.startX, y - hold.startY) >= Game.DRAG_THRESHOLD) hold.under = null;
+      // If the toy has had its time and left, the finger just carries on with nothing.
+      hold.toy.drag(id, x, y);
+      return;
+    }
 
     const drag = this.drags.get(id);
     if (!drag) return;
@@ -669,8 +694,16 @@ export class Game {
   }
 
   private handlePointerUp(id: number): void {
-    if (this.helicopter.release(id)) return;
-    if (this.jeep.release(id)) return;
+    const hold = this.letGoOfToy(id);
+    if (hold) {
+      const { under, startX, startY } = hold;
+      if (under && !under.loaded && this.balloons.includes(under) && under.hitTest(under.x, under.y)) {
+        this.focusX = startX;
+        this.focusY = startY;
+        this.tapBalloon(under);
+      }
+      return;
+    }
 
     const drag = this.drags.get(id);
     if (!drag) return;
@@ -682,6 +715,21 @@ export class Game {
       this.audio.playTractorLoad();
     }
     this.drags.delete(id);
+  }
+
+  private letGoOfToy(id: number): ToyHold | undefined {
+    const hold = this.holds.get(id);
+    this.holds.delete(id);
+    hold?.toy.release(id);
+    return hold;
+  }
+
+  // Take everything out of every finger's grip.
+  private dropDrags(): void {
+    for (const { balloon } of this.drags.values()) balloon.dragged = false;
+    this.drags.clear();
+    for (const { toy } of this.holds.values()) toy.letGo();
+    this.holds.clear();
   }
 
   // ── Sound helpers ─────────────────────────────────────────────────────────
@@ -720,11 +768,7 @@ export class Game {
   private enterFinale(): void {
     this.finaleState = 'waiting';
     this.finaleTimer = 0;
-    // Force-release all drags
-    for (const [, drag] of this.drags) {
-      drag.balloon.dragged = false;
-    }
-    this.drags.clear();
+    this.dropDrags();
     // Put every toy away (projectiles included), which also lets go of any balloon
     // they were holding.
     for (const { toy } of this.roster) toy.clear();
@@ -798,10 +842,7 @@ export class Game {
     this.focusX = this.width / 2;
     this.focusY = this.height / 2;
     this.session.reset();
-    for (const [, drag] of this.drags) {
-      drag.balloon.dragged = false;
-    }
-    this.drags.clear();
+    this.dropDrags();
 
     this.running = true;
     this.lastTime = performance.now();
@@ -862,12 +903,7 @@ export class Game {
       if (document.hidden) {
         this.running = false;
         cancelAnimationFrame(this.rafId);
-        // Release all drags
-        for (const [id, drag] of this.drags) {
-          drag.balloon.dragged = false;
-          this.drags.delete(id);
-        }
-        for (const { toy } of this.roster) toy.letGo();
+        this.dropDrags();
       } else {
         this.running = true;
         this.lastTime = performance.now();

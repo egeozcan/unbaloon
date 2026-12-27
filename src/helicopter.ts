@@ -20,7 +20,7 @@ import {
   HELICOPTER_TILT_PER_SPEED,
 } from './constants';
 import { smoothToward } from './motion';
-import { Toy } from './toy';
+import { Toy, type Grip } from './toy';
 
 export interface Dart {
   x: number;
@@ -94,17 +94,22 @@ export class HelicopterManager extends Toy {
   // ── Dragging ───────────────────────────────────────────────────────────────
 
   protected refit(): void {
-    this.moveTo(this.x, this.y);
+    this.moveTo(this.x, this.displayY);
   }
 
-  protected hitTest(px: number, py: number): boolean {
-    return Math.hypot(px - this.x, py - this.displayY) <= this.size * HELICOPTER_GRAB_RADIUS_RATIO;
+  protected gripAt(px: number, py: number): Grip | null {
+    return Math.hypot(px - this.x, py - this.displayY) <= this.size * HELICOPTER_GRAB_RADIUS_RATIO ? 'body' : null;
+  }
+
+  // The finger holds the helicopter where it is drawn, bob included.
+  protected anchor(): [number, number] {
+    return [this.x, this.displayY];
   }
 
   protected moveTo(x: number, y: number): void {
     const half = this.size * 0.5;
     this.x = Math.max(half, Math.min(this.screenWidth - half, x));
-    this.y = Math.max(half, Math.min(this.screenHeight - half, y));
+    this.y = Math.max(half, Math.min(this.screenHeight - half, y - this.bobOffset));
   }
 
   // ── Per-frame update ───────────────────────────────────────────────────────

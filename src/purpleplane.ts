@@ -7,6 +7,7 @@ import {
   PURPLE_PLANE_SPEED,
   PURPLE_PLANE_TURN_RATE,
   PLANE_TURN_ACCEL,
+  PLANE_GRAB_RADIUS_RATIO,
   PURPLE_PLANE_PROP_SPEED,
   PURPLE_PLANE_OVERSHOOT_RATIO,
   PURPLE_PLANE_ARRIVE_RADIUS,
@@ -16,9 +17,9 @@ import {
   PURPLE_PLANE_MARK_CAP,
   PURPLE_PLANE_RUN_TURN_BIAS,
 } from './constants';
-import { flyStrafe } from './flight';
+import { flyByHand, flyStrafe } from './flight';
 import { segmentPointDistance } from './motion';
-import { Toy } from './toy';
+import { Toy, type Grip } from './toy';
 
 export interface SkywriterTarget {
   x: number;
@@ -58,6 +59,7 @@ export class PurplePlaneManager extends Toy {
   private lastPuffX = 0;
   private lastPuffY = 0;
   private marked = new Set<SkywriterTarget>();
+  private letLoose = false; // just let go of by the player
 
   constructor() {
     super({
@@ -81,6 +83,14 @@ export class PurplePlaneManager extends Toy {
 
   protected refit(): void {
     this.moveTo(this.x, this.y);
+  }
+
+  protected gripAt(px: number, py: number): Grip | null {
+    return Math.hypot(px - this.x, py - this.y) <= this.size * PLANE_GRAB_RADIUS_RATIO ? 'body' : null;
+  }
+
+  protected handBack(): void {
+    this.letLoose = true;
   }
 
   protected moveTo(x: number, y: number): void {
@@ -126,13 +136,18 @@ export class PurplePlaneManager extends Toy {
 
     if (!this.tick(dt)) return;
 
-    const previousX = this.x;
-    const previousY = this.y;
-    const turned = this.fly(dt);
-    this.addTrailPuffs(previousX, previousY, this.x, this.y);
-    this.markCrossedTargets(previousX, previousY, this.x, this.y, targets);
+    const [fromX, fromY] = this.sweepStart();
+    let turned = false;
+    if (this.isDriven) flyByHand(this, this.x - fromX, this.y - fromY, dt);
+    else turned = this.fly(dt);
+    this.addTrailPuffs(fromX, fromY, this.x, this.y);
+    this.markCrossedTargets(fromX, fromY, this.x, this.y, targets);
 
-    if (turned) {
+    // Flown by hand there is no turnaround to cash in on: the ribbon goes off when the
+    // player lets go, or as soon as it has marked all it can.
+    const byHand = this.letLoose || (this.isDriven && this.marked.size >= PURPLE_PLANE_MARK_CAP);
+    this.letLoose = false;
+    if (turned || (byHand && this.marked.size > 0)) {
       this.payoff(targets, onHit);
       this.sparklePulse = 1;
       onSparkle?.();
@@ -213,6 +228,7 @@ export class PurplePlaneManager extends Toy {
 
   protected stow(): void {
     this.marked.clear();
+    this.letLoose = false;
     this.trail = [];
     this.sparklePulse = 0;
   }

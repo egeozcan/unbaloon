@@ -13,8 +13,11 @@ import {
   RAIN_BOB_AMPLITUDE,
   RAIN_BOB_FREQUENCY,
   RAIN_BAND_WIDTH_RATIO,
+  RAIN_MAX_DROP_RATIO,
+  RAIN_DROP_RETURN_TIME,
 } from './constants';
-import { Toy } from './toy';
+import { smoothToward } from './motion';
+import { Toy, type Grip } from './toy';
 
 // The shape the rain cloud needs from a balloon. Balloon satisfies this
 // structurally, so the manager stays decoupled and unit-testable with fakes. The
@@ -34,6 +37,7 @@ export interface RainTarget {
 export class RainCloudManager extends Toy {
   // Cloud centre x (wanders) and the drift target it is easing toward.
   x: number = 0;
+  private drop: number = 0; // how far below its usual height the player has pulled it
 
   private targetX: number = 0;
   private retargetTimer: number = 0;
@@ -58,9 +62,9 @@ export class RainCloudManager extends Toy {
 
   // ── Sizing / geometry ──────────────────────────────────────────────────────
 
-  // Cloud centre y — fixed near the top with a slow bob so it feels alive.
+  // Cloud centre y — near the top, with a slow bob so it feels alive.
   get y(): number {
-    const base = this.screenHeight * RAIN_TOP_RATIO;
+    const base = this.screenHeight * RAIN_TOP_RATIO + this.drop;
     return base + Math.sin(this.animTime * RAIN_BOB_FREQUENCY * Math.PI * 2) * RAIN_BOB_AMPLITUDE;
   }
 
@@ -101,6 +105,24 @@ export class RainCloudManager extends Toy {
 
   protected deploy(): void {
     this.x = this.clampX(this.screenWidth / 2); // drift in from the centre
+    this.drop = 0;
+    this.pickTarget();
+  }
+
+  // ── Being held ─────────────────────────────────────────────────────────────
+
+  // The cloud itself, not the rain under it.
+  protected gripAt(px: number, py: number): Grip | null {
+    return this.inBox(px, py, 0.55, -0.36, 0.38) ? 'body' : null;
+  }
+
+  protected moveTo(x: number, y: number): void {
+    this.x = this.clampX(x);
+    const top = this.y - this.drop;
+    this.drop = Math.max(0, Math.min(this.screenHeight * RAIN_MAX_DROP_RATIO, y - top));
+  }
+
+  protected handBack(): void {
     this.pickTarget();
   }
 
@@ -112,7 +134,10 @@ export class RainCloudManager extends Toy {
   update<T extends RainTarget>(dt: number, balloons: T[]): void {
     if (!this.tick(dt)) return;
 
-    this.wander(dt);
+    if (!this.isDriven) {
+      this.wander(dt);
+      this.drop = smoothToward(this.drop, 0, RAIN_DROP_RETURN_TIME, dt);
+    }
     this.rainOn(balloons);
 
     this.retireIfSpent();

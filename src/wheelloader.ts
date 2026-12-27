@@ -15,7 +15,8 @@ import {
   WHEELLOADER_CONTACT_RATIO,
   WHEELLOADER_DELIVER_RATIO,
 } from './constants';
-import { GroundToy } from './toy';
+import { bladeMeets, bladePush } from './blade';
+import { GroundToy, type Grip } from './toy';
 
 // A point a popping vehicle occupies — the loader shoves balloons toward the nearest
 // of these. The game supplies one per *active* popper (helicopter, plane, bulldozer,
@@ -102,6 +103,14 @@ export class WheelLoaderManager extends GroundToy {
     this.x = this.clampX(this.screenWidth / 2); // roll on near the centre, then seek
   }
 
+  // ── Being held ─────────────────────────────────────────────────────────────
+
+  // The raised bucket is as good a handle as the body.
+  protected gripAt(px: number, py: number): Grip | null {
+    if (this.inBox(px, py, 0.55, -0.3, 0.4)) return 'body';
+    return Math.hypot(px - this.bucketX, py - this.bucketY) <= this.size * 0.25 ? 'body' : null;
+  }
+
   // ── Per-frame update ───────────────────────────────────────────────────────
 
   // Wanders the loader beside the nearest low balloon and shoves it under the nearest
@@ -112,9 +121,39 @@ export class WheelLoaderManager extends GroundToy {
 
     this.shoving = false;
 
-    this.work(dt, balloons, poppers);
+    const [fromX] = this.sweepStart();
+    if (this.isDriven || fromX !== this.x) this.shoveByHand(fromX, dt, balloons);
+    else this.work(dt, balloons, poppers);
 
     this.retireIfSpent();
+  }
+
+  // The player drives: the bucket pushes along the first balloon it runs into, wherever
+  // the player likes, and leaves it there on turning round.
+  private shoveByHand<T extends ShoveTarget>(fromX: number, dt: number, balloons: T[]): void {
+    if (this.dragDir !== 0 && this.dragDir !== this.facing) {
+      this.dropHeld();
+      this.facing = this.dragDir;
+    }
+    const to = this.bucketX;
+    const from = to + fromX - this.x;
+    const { held, facing } = this;
+    if (held && (!this.canShove(held) || facing * (held.x - to) > held.radiusX + this.size * 0.2)) this.dropHeld();
+    if (!this.held) {
+      for (const b of balloons) {
+        if (b.dragged || !this.canShove(b) || !bladeMeets(b, from, to, facing)) continue;
+        if (!this.held || Math.abs(b.x - from) < Math.abs(this.held.x - from)) this.held = b;
+      }
+    }
+    if (!this.held) return;
+    this.held.dragged = true;
+    this.shoving = fromX !== this.x;
+    bladePush(this.held, from, to, facing, this.screenWidth, dt);
+  }
+
+  // Live, not claimed by the tractor or a digger, and at the raised bucket's height.
+  private canShove(b: ShoveTarget): boolean {
+    return !b.loaded && b.hitTest(b.x, b.y) && this.reachable(b);
   }
 
   private work<T extends ShoveTarget>(dt: number, balloons: T[], poppers: readonly PopperPoint[]): void {
@@ -180,8 +219,7 @@ export class WheelLoaderManager extends GroundToy {
     // swaying x — otherwise the gentle sway could rock a just-delivered balloon back
     // across the delivery line and trigger an endless re-grab.
     const held = this.held;
-    if (held && balloons.indexOf(held as unknown as T) !== -1 && !held.loaded &&
-        held.hitTest(held.x, held.y) && this.reachable(held)) {
+    if (held && balloons.indexOf(held as unknown as T) !== -1 && this.canShove(held)) {
       const popperX = this.nearestPopperX(poppers, held.baseX);
       if (Math.abs(popperX - held.baseX) > deliver) {
         return { balloon: held, dir: Math.sign(popperX - held.baseX), popperX };
@@ -191,10 +229,8 @@ export class WheelLoaderManager extends GroundToy {
     let best: ShovePlan | null = null;
     let bestD = Infinity;
     for (const b of balloons) {
-      if (b.loaded) continue;                       // claimed by the tractor / excavator
-      if (b.dragged && b !== this.held) continue;   // held by the player or another vehicle
-      if (!b.hitTest(b.x, b.y)) continue;           // only shove live (poppable) balloons
-      if (!this.reachable(b)) continue;             // out of the raised bucket's height band
+      if (b.dragged && b !== this.held) continue; // held by the player or another vehicle
+      if (!this.canShove(b)) continue;
       const popperX = this.nearestPopperX(poppers, b.baseX);
       const gap = popperX - b.baseX;
       if (Math.abs(gap) <= deliver) continue;       // already sitting at a popper

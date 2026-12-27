@@ -12,7 +12,7 @@ import {
   TRACTOR_CAPACITY,
   TRACTOR_PROCESS_INTERVAL,
 } from './constants';
-import { GroundToy } from './toy';
+import { GroundToy, type Grip } from './toy';
 
 // The shape the tractor needs from a balloon. Balloon satisfies this
 // structurally, so the manager stays decoupled and unit-testable with fakes.
@@ -129,6 +129,16 @@ export class TractorManager extends GroundToy {
     this.x = this.clampX(this.bandLeft);
   }
 
+  // ── Being held ─────────────────────────────────────────────────────────────
+
+  // The trailer (and the load on it) is as good a handle as the tractor.
+  protected gripAt(px: number, py: number): Grip | null {
+    if (this.inBox(px, py, 0.48, -0.42, 0.44)) return 'body';
+    const onTrailer = Math.abs(px - this.trailerCenterX) <= this.bedHalfWidth &&
+      py >= this.bedSurfaceY - this.size * 0.08 && py <= this.y + this.size * GROUND_LOCAL;
+    return onTrailer || this.loaded.some(e => e.balloon.hitTest(px, py)) ? 'body' : null;
+  }
+
   // ── Per-frame update ───────────────────────────────────────────────────────
 
   // `onProcess` taps a loaded balloon (sheds one layer / pops it); `onLoad` fires
@@ -141,9 +151,11 @@ export class TractorManager extends GroundToy {
   ): void {
     if (!this.tick(dt)) return;
 
-    this.shuttle(dt);
+    const [fromX] = this.sweepStart();
+    if (this.isDriven) this.dir = this.dragDir || this.dir; // it carries on this way later
+    else this.shuttle(dt);
     this.dropPoppedCargo();
-    this.catchTouchingBalloons(balloons, onLoad);
+    this.catchTouchingBalloons(balloons, fromX - this.x, onLoad);
     this.carryCargo();
     this.processCargo(dt, onProcess);
 
@@ -174,8 +186,9 @@ export class TractorManager extends GroundToy {
     this.loaded = kept;
   }
 
-  // Scoop up free-floating balloons whose body sits over the bed, up to capacity.
-  private catchTouchingBalloons<T extends LoadTarget>(balloons: T[], onLoad?: (t: T) => void): void {
+  // Scoop up free-floating balloons whose body sits over the bed (or that it was just
+  // driven past, coming from `swept` px away), up to capacity.
+  private catchTouchingBalloons<T extends LoadTarget>(balloons: T[], swept: number, onLoad?: (t: T) => void): void {
     if (this.loaded.length >= TRACTOR_CAPACITY) return;
     const cx = this.trailerCenterX;
     const half = this.bedHalfWidth;
@@ -183,7 +196,7 @@ export class TractorManager extends GroundToy {
       if (this.loaded.length >= TRACTOR_CAPACITY) break;
       if (b.loaded || b.dragged || !b.isDraggable) continue;
       if (!b.hitTest(b.x, b.y)) continue; // only catch live, poppable balloons
-      if (b.x < cx - half || b.x > cx + half) continue;
+      if (b.x < cx - half + Math.min(0, swept) || b.x > cx + half + Math.max(0, swept)) continue;
       const rest = this.restY(b.radiusY);
       if (b.y < rest - b.radiusY || b.y > rest + b.radiusY) continue;
       this.load(b);
