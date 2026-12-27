@@ -12,10 +12,7 @@ import {
   TRACTOR_CAPACITY,
   TRACTOR_PROCESS_INTERVAL,
 } from './constants';
-import { arrive1D } from './motion';
-import { vehicleButtonRadius, vehicleButtonX, vehicleButtonY } from './buttonLayout';
-
-export type TractorState = 'idle' | 'active' | 'cooldown';
+import { GroundToy } from './toy';
 
 // The shape the tractor needs from a balloon. Balloon satisfies this
 // structurally, so the manager stays decoupled and unit-testable with fakes.
@@ -51,41 +48,29 @@ const BED_SURFACE_LOCAL = -0.06; // trailer bed top, relative to body centre y
 const GROUND_LOCAL = 0.44;    // body centre sits this far above the screen bottom
 const REST_LIFT = 0.85;       // a loaded balloon's centre rides this×radiusY above the bed
 
-export class TractorManager {
-  state: TractorState = 'idle';
-
-  // Body centre x (moves) and travel direction (+1 right, -1 left). The body
-  // always faces right; `dir` is just the velocity sign (and spins the wheels).
-  x: number = 0;
+export class TractorManager extends GroundToy {
+  // Travel direction (+1 right, -1 left). The body always faces right; `dir` is
+  // just the velocity sign.
   dir: number = 1;
-  wheelPhase: number = 0; // distance the wheels have rolled (CSS px, signed)
-  private vel: number = 0;
-
-  private animTime: number = 0;
-  private lifeTimer: number = 0;
-  private cooldownTimer: number = 0;
   private loaded: LoadedEntry[] = [];
 
-  private screenWidth: number = 0;
-  private screenHeight: number = 0;
-
-  setScreenSize(width: number, height: number): void {
-    this.screenWidth = width;
-    this.screenHeight = height;
-    // Keep an active tractor's whole rig on-screen after a resize / rotation.
-    if (this.state === 'active') this.clampToBand();
+  constructor() {
+    super({
+      lifetime: TRACTOR_LIFETIME,
+      cooldown: TRACTOR_COOLDOWN,
+      fade: TRACTOR_FADE_DURATION,
+      sizeRatio: TRACTOR_SIZE_RATIO,
+      minSize: TRACTOR_MIN_SIZE,
+      side: 'left',
+      slot: 3,
+      speed: TRACTOR_SPEED,
+      accel: TRACTOR_ACCEL,
+      groundLocal: GROUND_LOCAL,
+      bodyHalfRatio: FRONT_LOCAL,
+    });
   }
 
   // ── Sizing / geometry ──────────────────────────────────────────────────────
-
-  get size(): number {
-    return Math.max(TRACTOR_MIN_SIZE, this.screenWidth * TRACTOR_SIZE_RATIO);
-  }
-
-  // Body centre y — fixed near the bottom so the wheels ride along the floor.
-  get y(): number {
-    return this.screenHeight - this.size * GROUND_LOCAL;
-  }
 
   private get trailerLength(): number {
     return this.size * TRACTOR_TRAILER_LENGTH_RATIO;
@@ -122,78 +107,26 @@ export class TractorManager {
     return this.screenWidth - TRACTOR_EDGE_MARGIN - FRONT_LOCAL * this.size;
   }
 
+  // Keep the whole rig on-screen, trailer included.
+  protected clampX(x: number): number {
+    const left = this.bandLeft;
+    const right = this.bandRight;
+    if (right <= left) return (left + right) / 2; // rig wider than the viewport — centre it
+    return Math.max(left, Math.min(right, x));
+  }
+
   // Resting centre-y for a balloon of the given radius sitting on the bed.
   private restY(radiusY: number): number {
     return this.bedSurfaceY - radiusY * REST_LIFT;
   }
 
-  // Fourth button in the shared left-edge column (see buttonLayout.ts).
-  get buttonRadius(): number {
-    return vehicleButtonRadius(this.screenWidth, this.screenHeight);
-  }
+  // ── Spawning ───────────────────────────────────────────────────────────────
 
-  get buttonX(): number {
-    return vehicleButtonX(this.screenWidth, this.screenHeight);
-  }
-
-  get buttonY(): number {
-    return vehicleButtonY(3, this.screenWidth, this.screenHeight);
-  }
-
-  // Fade in on spawn, fade out at end of life.
-  get alpha(): number {
-    if (this.state !== 'active') return 0;
-    const fadeIn = Math.min(1, this.lifeTimer / 0.3);
-    const remaining = TRACTOR_LIFETIME - this.lifeTimer;
-    const fadeOut = Math.min(1, remaining / TRACTOR_FADE_DURATION);
-    return Math.max(0, Math.min(fadeIn, fadeOut));
-  }
-
-  // 0 → 1 as the cooldown completes (for the button's loading ring).
-  get cooldownProgress(): number {
-    if (this.state !== 'cooldown') return 1;
-    return Math.min(1, this.cooldownTimer / TRACTOR_COOLDOWN);
-  }
-
-  get isActive(): boolean {
-    return this.state === 'active';
-  }
-
-  get isAvailable(): boolean {
-    return this.state === 'idle';
-  }
-
-  // Gentle 0 → 1 oscillation for the idle button's invite-to-tap pulse.
-  get buttonPulse(): number {
-    return 0.5 + 0.5 * Math.sin(this.animTime * Math.PI * 2 * 0.8);
-  }
-
-  // ── Spawn button ───────────────────────────────────────────────────────────
-
-  buttonHitTest(px: number, py: number): boolean {
-    const dx = px - this.buttonX;
-    const dy = py - this.buttonY;
-    const r = this.buttonRadius * 1.25; // generous touch target
-    return dx * dx + dy * dy <= r * r;
-  }
-
-  // Returns true if the tap spawned a tractor.
-  trySpawn(px: number, py: number): boolean {
-    if (this.state !== 'idle') return false;
-    if (!this.buttonHitTest(px, py)) return false;
-    this.spawn();
-    return true;
-  }
-
-  spawn(): void {
-    this.state = 'active';
-    this.lifeTimer = 0;
-    this.loaded = [];
+  protected deploy(): void {
     this.dir = 1;
     this.vel = 0;
     // Roll on from the left, far enough in that the whole trailer is on-screen.
-    this.x = this.bandLeft;
-    this.clampToBand();
+    this.x = this.clampX(this.bandLeft);
   }
 
   // ── Per-frame update ───────────────────────────────────────────────────────
@@ -206,52 +139,25 @@ export class TractorManager {
     onProcess: (target: T) => void,
     onLoad?: (target: T) => void,
   ): void {
-    this.animTime += dt;
+    if (!this.tick(dt)) return;
 
-    if (this.state === 'cooldown') {
-      this.cooldownTimer += dt;
-      if (this.cooldownTimer >= TRACTOR_COOLDOWN) {
-        this.state = 'idle';
-        this.cooldownTimer = 0;
-      }
-      return;
-    }
-
-    if (this.state !== 'active') return;
-
-    this.lifeTimer += dt;
-
-    this.drive(dt);
+    this.shuttle(dt);
     this.dropPoppedCargo();
     this.catchTouchingBalloons(balloons, onLoad);
     this.carryCargo();
     this.processCargo(dt, onProcess);
 
-    if (this.lifeTimer >= TRACTOR_LIFETIME) {
-      this.releaseAll();
-      this.state = 'cooldown';
-      this.cooldownTimer = 0;
-    }
+    this.retireIfSpent();
   }
 
   // Trundle along the floor: pull away gently, ease off as an end of the rig
   // nears a wall, stop, then set off the other way.
-  private drive(dt: number): void {
+  private shuttle(dt: number): void {
     const left = this.bandLeft;
     const right = this.bandRight;
-    const x0 = this.x;
-    if (right <= left) {
-      // Rig wider than the viewport — park it centred rather than jitter.
-      this.x = (left + right) / 2;
-      this.vel = 0;
-    } else {
-      const goal = this.dir > 0 ? right : left;
-      const m = arrive1D(this.x, this.vel, goal, TRACTOR_SPEED, TRACTOR_ACCEL, dt);
-      this.x = Math.max(left, Math.min(right, m.pos));
-      this.vel = this.x === m.pos ? m.vel : 0;
-      if (this.x === goal && this.vel === 0) this.dir = -this.dir;
-    }
-    this.wheelPhase += this.x - x0;
+    const goal = this.dir > 0 ? right : left;
+    this.drive(goal, dt);
+    if (left < right && this.x === goal && this.vel === 0) this.dir = -this.dir;
   }
 
   // Drop any cargo that has popped (hitTest fails once it leaves floating), so
@@ -343,33 +249,8 @@ export class TractorManager {
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
 
-  private releaseAll(): void {
+  protected stow(): void {
     for (const e of this.loaded) e.balloon.loaded = false;
     this.loaded = [];
-  }
-
-  private clampToBand(): void {
-    const left = this.bandLeft;
-    const right = this.bandRight;
-    if (right <= left) {
-      this.x = (left + right) / 2;
-      return;
-    }
-    this.x = Math.max(left, Math.min(right, this.x));
-  }
-
-  // Remove the tractor without starting a cooldown (used when the finale begins).
-  clear(): void {
-    this.releaseAll();
-    this.state = 'idle';
-    this.lifeTimer = 0;
-    this.cooldownTimer = 0;
-    this.dir = 1;
-  }
-
-  reset(): void {
-    this.clear();
-    this.animTime = 0;
-    this.wheelPhase = 0;
   }
 }

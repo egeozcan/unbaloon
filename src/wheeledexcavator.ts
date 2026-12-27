@@ -20,11 +20,10 @@ import {
   WHEELED_EXCAVATOR_HIT_CAP,
   WHEELED_EXCAVATOR_RETARGET_DELAY,
 } from './constants';
-import { effectButtonX, effectButtonY, vehicleButtonRadius } from './buttonLayout';
 import { solveTwoLinkArm } from './armKinematics';
-import { arrive1D, arrive2D, smoothToward } from './motion';
+import { arrive2D, segmentPointDistance, smoothToward } from './motion';
+import { GroundToy } from './toy';
 
-export type WheeledExcavatorState = 'idle' | 'active' | 'cooldown';
 export type WheeledExcavatorPhase = 'seeking' | 'reaching' | 'swinging';
 
 export interface SwingTarget {
@@ -39,14 +38,10 @@ export interface SwingTarget {
   hitTest(px: number, py: number): boolean;
 }
 
-export class WheeledExcavatorManager {
-  state: WheeledExcavatorState = 'idle';
+export class WheeledExcavatorManager extends GroundToy {
   workPhase: WheeledExcavatorPhase = 'seeking';
-  x = 0;
   facing = 1;
-  wheelPhase = 0;
   houseAngle = 0;
-  animTime = 0;
   elbowX = 0;
   elbowY = 0;
   bucketX = 0;
@@ -54,8 +49,6 @@ export class WheeledExcavatorManager {
   bucketAngle = 0;
   bonkPulse = 0;
 
-  private lifeTimer = 0;
-  private cooldownTimer = 0;
   private held: SwingTarget | null = null;
   private target: SwingTarget | null = null;
   private tipX = 0;
@@ -68,31 +61,32 @@ export class WheeledExcavatorManager {
   private swingRadius = 0;
   private tipVX = 0;
   private tipVY = 0;
-  private driveVel = 0;
   // The balloon just flung away is left alone briefly so the bucket doesn't
   // re-grab it the moment it lets go.
   private immuneTarget: SwingTarget | null = null;
   private immunityTimer = 0;
   private swingHits = new Set<SwingTarget>();
-  private screenWidth = 0;
-  private screenHeight = 0;
 
-  setScreenSize(width: number, height: number): void {
-    this.screenWidth = width;
-    this.screenHeight = height;
-    if (this.state === 'active') {
-      this.x = this.clampX(this.x);
-      this.solveArm();
-      if (this.held) this.carryHeld();
-    }
+  constructor() {
+    super({
+      lifetime: WHEELED_EXCAVATOR_LIFETIME,
+      cooldown: WHEELED_EXCAVATOR_COOLDOWN,
+      fade: WHEELED_EXCAVATOR_FADE_DURATION,
+      sizeRatio: WHEELED_EXCAVATOR_SIZE_RATIO,
+      minSize: WHEELED_EXCAVATOR_MIN_SIZE,
+      side: 'right',
+      slot: 4,
+      speed: WHEELED_EXCAVATOR_DRIVE_SPEED,
+      accel: WHEELED_EXCAVATOR_DRIVE_ACCEL,
+      groundLocal: WHEELED_EXCAVATOR_GROUND_LOCAL,
+      bodyHalfRatio: WHEELED_EXCAVATOR_BODY_HALF_RATIO,
+    });
   }
 
-  get size(): number {
-    return Math.max(WHEELED_EXCAVATOR_MIN_SIZE, this.screenWidth * WHEELED_EXCAVATOR_SIZE_RATIO);
-  }
-
-  get y(): number {
-    return this.screenHeight - this.size * WHEELED_EXCAVATOR_GROUND_LOCAL;
+  protected refit(): void {
+    super.refit();
+    this.solveArm();
+    if (this.held) this.carryHeld();
   }
 
   get shoulderX(): number {
@@ -119,81 +113,9 @@ export class WheeledExcavatorManager {
     return this.held !== null;
   }
 
-  private get bodyHalf(): number {
-    return this.size * WHEELED_EXCAVATOR_BODY_HALF_RATIO;
-  }
-
-  private clampX(x: number): number {
-    const left = this.bodyHalf;
-    const right = this.screenWidth - this.bodyHalf;
-    if (right <= left) return this.screenWidth / 2;
-    return Math.max(left, Math.min(right, x));
-  }
-
-  get buttonRadius(): number {
-    return vehicleButtonRadius(this.screenWidth, this.screenHeight);
-  }
-
-  get buttonX(): number {
-    return effectButtonX(this.screenWidth, this.screenHeight);
-  }
-
-  get buttonY(): number {
-    return effectButtonY(4, this.screenWidth, this.screenHeight);
-  }
-
-  get alpha(): number {
-    if (this.state !== 'active') return 0;
-    return Math.max(0, Math.min(
-      1,
-      this.lifeTimer / 0.3,
-      (WHEELED_EXCAVATOR_LIFETIME - this.lifeTimer) / WHEELED_EXCAVATOR_FADE_DURATION,
-    ));
-  }
-
-  get cooldownProgress(): number {
-    if (this.state !== 'cooldown') return 1;
-    return Math.min(1, this.cooldownTimer / WHEELED_EXCAVATOR_COOLDOWN);
-  }
-
-  get isActive(): boolean {
-    return this.state === 'active';
-  }
-
-  get isAvailable(): boolean {
-    return this.state === 'idle';
-  }
-
-  get buttonPulse(): number {
-    return 0.5 + 0.5 * Math.sin(this.animTime * Math.PI * 2 * 0.8);
-  }
-
-  buttonHitTest(px: number, py: number): boolean {
-    const dx = px - this.buttonX;
-    const dy = py - this.buttonY;
-    const r = this.buttonRadius * 1.25;
-    return dx * dx + dy * dy <= r * r;
-  }
-
-  trySpawn(px: number, py: number): boolean {
-    if (this.state !== 'idle' || !this.buttonHitTest(px, py)) return false;
-    this.spawn();
-    return true;
-  }
-
-  spawn(): void {
-    this.state = 'active';
-    this.workPhase = 'seeking';
-    this.lifeTimer = 0;
-    this.held = null;
-    this.target = null;
-    this.swingHits.clear();
-    this.swingTravel = 0;
-    this.bonkPulse = 0;
-    this.immuneTarget = null;
-    this.immunityTimer = 0;
+  protected deploy(): void {
     this.x = this.clampX(this.screenWidth / 2);
-    this.driveVel = 0;
+    this.vel = 0;
     this.houseAngle = -Math.PI / 2;
     this.snapArmToRest();
   }
@@ -204,20 +126,10 @@ export class WheeledExcavatorManager {
     onBonk: (target: T) => void,
     onGrab?: () => void,
   ): void {
-    this.animTime += dt;
     this.bonkPulse = Math.max(0, this.bonkPulse - dt * 5);
 
-    if (this.state === 'cooldown') {
-      this.cooldownTimer += dt;
-      if (this.cooldownTimer >= WHEELED_EXCAVATOR_COOLDOWN) {
-        this.state = 'idle';
-        this.cooldownTimer = 0;
-      }
-      return;
-    }
-    if (this.state !== 'active') return;
+    if (!this.tick(dt)) return;
 
-    this.lifeTimer += dt;
     if (this.immunityTimer > 0) {
       this.immunityTimer -= dt;
       if (this.immunityTimer <= 0) this.immuneTarget = null;
@@ -232,11 +144,7 @@ export class WheeledExcavatorManager {
       this.houseAngle = smoothToward(this.houseAngle, -Math.PI / 2, 0.22, dt);
     }
 
-    if (this.lifeTimer >= WHEELED_EXCAVATOR_LIFETIME) {
-      this.releaseHeld();
-      this.state = 'cooldown';
-      this.cooldownTimer = 0;
-    }
+    this.retireIfSpent();
   }
 
   private seek<T extends SwingTarget>(dt: number, targets: T[], onGrab?: () => void): void {
@@ -390,25 +298,6 @@ export class WheeledExcavatorManager {
     this.target = null;
   }
 
-  private drive(goalX: number, dt: number): void {
-    const m = arrive1D(this.x, this.driveVel, this.clampX(goalX), WHEELED_EXCAVATOR_DRIVE_SPEED, WHEELED_EXCAVATOR_DRIVE_ACCEL, dt);
-    const x = this.clampX(m.pos);
-    this.wheelPhase += x - this.x; // distance rolled
-    this.x = x;
-    this.driveVel = x === m.pos ? m.vel : 0;
-  }
-
-  // Roll to a stop at full braking deceleration.
-  private brake(dt: number): void {
-    const v = this.driveVel;
-    const dv = WHEELED_EXCAVATOR_DRIVE_ACCEL * dt;
-    const nv = Math.abs(v) <= dv ? 0 : v - Math.sign(v) * dv;
-    const x = this.clampX(this.x + (v + nv) * 0.5 * dt);
-    this.wheelPhase += x - this.x;
-    this.x = x;
-    this.driveVel = nv;
-  }
-
   private brakeArm(): void {
     this.tipVX = 0;
     this.tipVY = 0;
@@ -472,38 +361,17 @@ export class WheeledExcavatorManager {
     this.solveArm();
   }
 
-  clear(): void {
+  protected stow(): void {
     this.releaseHeld();
-    this.state = 'idle';
     this.workPhase = 'seeking';
-    this.lifeTimer = 0;
-    this.cooldownTimer = 0;
+    this.immuneTarget = null;
+    this.immunityTimer = 0;
     this.bonkPulse = 0;
-    this.snapArmToRest();
   }
 
   reset(): void {
-    this.clear();
-    this.x = 0;
-    this.animTime = 0;
-    this.wheelPhase = 0;
+    super.reset();
     this.houseAngle = 0;
     this.facing = 1;
   }
-}
-
-function segmentPointDistance(
-  ax: number,
-  ay: number,
-  bx: number,
-  by: number,
-  px: number,
-  py: number,
-): number {
-  const dx = bx - ax;
-  const dy = by - ay;
-  const lengthSquared = dx * dx + dy * dy;
-  if (lengthSquared === 0) return Math.hypot(px - ax, py - ay);
-  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lengthSquared));
-  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
 }

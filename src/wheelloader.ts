@@ -1,4 +1,3 @@
-import { arrive1D } from './motion';
 import {
   WHEELLOADER_LIFETIME,
   WHEELLOADER_COOLDOWN,
@@ -16,9 +15,7 @@ import {
   WHEELLOADER_CONTACT_RATIO,
   WHEELLOADER_DELIVER_RATIO,
 } from './constants';
-import { vehicleButtonRadius, effectButtonX, effectButtonY } from './buttonLayout';
-
-export type WheelLoaderState = 'idle' | 'active' | 'cooldown';
+import { GroundToy } from './toy';
 
 // A point a popping vehicle occupies — the loader shoves balloons toward the nearest
 // of these. The game supplies one per *active* popper (helicopter, plane, bulldozer,
@@ -59,46 +56,33 @@ interface ShovePlan {
 // popped. It pops nothing itself — it only relocates balloons, freezing one just while
 // it is in the bucket (like a finger drag) and releasing it the moment it is delivered
 // near a popper. It roams and works on its own, like the bulldozer / excavator / truck.
-export class WheelLoaderManager {
-  state: WheelLoaderState = 'idle';
-
-  // Body centre x (chases its shove position). wheelPhase animates the rolling wheels.
-  x: number = 0;
-  wheelPhase: number = 0; // distance the wheels have rolled (CSS px, signed)
-  private driveVel = 0;
+export class WheelLoaderManager extends GroundToy {
   // Which way the loader faces (its bucket end): +1 right, -1 left. Matches the shove
   // direction while working; the renderer mirrors the body by it.
   facing: number = 1;
   // True on frames the bucket is in contact and shoving (renderer adds a little dust).
   shoving: boolean = false;
-  animTime: number = 0; // drives the button pulse
 
-  private lifeTimer: number = 0;
-  private cooldownTimer: number = 0;
   // The balloon currently frozen in the bucket, if any (so we can release it cleanly).
   private held: ShoveTarget | null = null;
 
-  private screenWidth: number = 0;
-  private screenHeight: number = 0;
-
-  setScreenSize(width: number, height: number): void {
-    this.screenWidth = width;
-    this.screenHeight = height;
-    if (this.state === 'active') {
-      this.x = this.clampX(this.x); // keep the loader on-screen after a resize / rotation
-    }
+  constructor() {
+    super({
+      lifetime: WHEELLOADER_LIFETIME,
+      cooldown: WHEELLOADER_COOLDOWN,
+      fade: WHEELLOADER_FADE_DURATION,
+      sizeRatio: WHEELLOADER_SIZE_RATIO,
+      minSize: WHEELLOADER_MIN_SIZE,
+      side: 'right',
+      slot: 1,
+      speed: WHEELLOADER_DRIVE_SPEED,
+      accel: WHEELLOADER_DRIVE_ACCEL,
+      groundLocal: WHEELLOADER_GROUND_LOCAL,
+      bodyHalfRatio: WHEELLOADER_BODY_HALF_RATIO,
+    });
   }
 
   // ── Sizing / geometry ──────────────────────────────────────────────────────
-
-  get size(): number {
-    return Math.max(WHEELLOADER_MIN_SIZE, this.screenWidth * WHEELLOADER_SIZE_RATIO);
-  }
-
-  // Body centre y — fixed near the bottom so the wheels ride along the floor.
-  get y(): number {
-    return this.screenHeight - this.size * WHEELLOADER_GROUND_LOCAL;
-  }
 
   // The height the raised bucket catches balloons at.
   get bucketY(): number {
@@ -110,83 +94,11 @@ export class WheelLoaderManager {
     return this.x + this.facing * this.size * WHEELLOADER_BUCKET_DX;
   }
 
-  private get bodyHalf(): number {
-    return this.size * WHEELLOADER_BODY_HALF_RATIO;
-  }
+  // ── Spawning ───────────────────────────────────────────────────────────────
 
-  // Keep the whole wheelbase on-screen (the raised bucket may overhang a wall a touch,
-  // but the loader body never does).
-  private clampX(x: number): number {
-    const left = this.bodyHalf;
-    const right = this.screenWidth - this.bodyHalf;
-    if (right <= left) return this.screenWidth / 2; // body wider than the viewport — centre it
-    return Math.max(left, Math.min(right, x));
-  }
-
-  // ── Spawn button (2nd in the shared right-edge effect column) ───────────────
-
-  get buttonRadius(): number {
-    return vehicleButtonRadius(this.screenWidth, this.screenHeight);
-  }
-
-  get buttonX(): number {
-    return effectButtonX(this.screenWidth, this.screenHeight);
-  }
-
-  get buttonY(): number {
-    return effectButtonY(1, this.screenWidth, this.screenHeight);
-  }
-
-  // Fade in on spawn, fade out at end of life.
-  get alpha(): number {
-    if (this.state !== 'active') return 0;
-    const fadeIn = Math.min(1, this.lifeTimer / 0.3);
-    const remaining = WHEELLOADER_LIFETIME - this.lifeTimer;
-    const fadeOut = Math.min(1, remaining / WHEELLOADER_FADE_DURATION);
-    return Math.max(0, Math.min(fadeIn, fadeOut));
-  }
-
-  // 0 → 1 as the cooldown completes (for the button's loading ring).
-  get cooldownProgress(): number {
-    if (this.state !== 'cooldown') return 1;
-    return Math.min(1, this.cooldownTimer / WHEELLOADER_COOLDOWN);
-  }
-
-  get isActive(): boolean {
-    return this.state === 'active';
-  }
-
-  get isAvailable(): boolean {
-    return this.state === 'idle';
-  }
-
-  // Gentle 0 → 1 oscillation for the idle button's invite-to-tap pulse.
-  get buttonPulse(): number {
-    return 0.5 + 0.5 * Math.sin(this.animTime * Math.PI * 2 * 0.8);
-  }
-
-  buttonHitTest(px: number, py: number): boolean {
-    const dx = px - this.buttonX;
-    const dy = py - this.buttonY;
-    const r = this.buttonRadius * 1.25; // generous touch target
-    return dx * dx + dy * dy <= r * r;
-  }
-
-  // Returns true if the tap summoned a wheel loader.
-  trySpawn(px: number, py: number): boolean {
-    if (this.state !== 'idle') return false;
-    if (!this.buttonHitTest(px, py)) return false;
-    this.spawn();
-    return true;
-  }
-
-  spawn(): void {
-    this.state = 'active';
-    this.lifeTimer = 0;
-    this.held = null;
-    this.shoving = false;
+  protected deploy(): void {
     this.facing = 1;
-    this.driveVel = 0;
+    this.vel = 0;
     this.x = this.clampX(this.screenWidth / 2); // roll on near the centre, then seek
   }
 
@@ -196,29 +108,13 @@ export class WheelLoaderManager {
   // popper. The loader claims a balloon only while shoving it, so there is no pop
   // callback — it just relocates balloons (freezing the one in the bucket).
   update<T extends ShoveTarget>(dt: number, balloons: T[], poppers: readonly PopperPoint[]): void {
-    this.animTime += dt;
+    if (!this.tick(dt)) return;
 
-    if (this.state === 'cooldown') {
-      this.cooldownTimer += dt;
-      if (this.cooldownTimer >= WHEELLOADER_COOLDOWN) {
-        this.state = 'idle';
-        this.cooldownTimer = 0;
-      }
-      return;
-    }
-
-    if (this.state !== 'active') return;
-
-    this.lifeTimer += dt;
     this.shoving = false;
 
     this.work(dt, balloons, poppers);
 
-    if (this.lifeTimer >= WHEELLOADER_LIFETIME) {
-      this.release();
-      this.state = 'cooldown';
-      this.cooldownTimer = 0;
-    }
+    this.retireIfSpent();
   }
 
   private work<T extends ShoveTarget>(dt: number, balloons: T[], poppers: readonly PopperPoint[]): void {
@@ -227,7 +123,7 @@ export class WheelLoaderManager {
     // Nothing to shove (no popper out, or every reachable balloon already delivered) —
     // let go of anything we held and ease back toward centre.
     if (!plan) {
-      this.release();
+      this.dropHeld();
       this.drive(this.screenWidth / 2, dt);
       return;
     }
@@ -249,7 +145,7 @@ export class WheelLoaderManager {
     if (alreadyHolding || inContact) {
       this.shove(plan, dt);
     } else {
-      this.release();
+      this.dropHeld();
     }
   }
 
@@ -257,7 +153,7 @@ export class WheelLoaderManager {
   // is delivered (within reach of the popper's x) so the next frame moves on.
   private shove(plan: ShovePlan, dt: number): void {
     const b = plan.balloon;
-    if (this.held && this.held !== b) this.release(); // switched balloons — free the old one
+    if (this.held && this.held !== b) this.dropHeld(); // switched balloons — free the old one
     this.held = b;
     b.dragged = true;
     this.shoving = true;
@@ -267,17 +163,8 @@ export class WheelLoaderManager {
     b.baseX = nextX;
 
     if (Math.abs(b.baseX - plan.popperX) <= this.size * WHEELLOADER_DELIVER_RATIO) {
-      this.release(); // delivered — hand it off to the popper
+      this.dropHeld(); // delivered — hand it off to the popper
     }
-  }
-
-  // Trundle the body toward a goal x, spinning the wheels by the distance moved.
-  private drive(goalX: number, dt: number): void {
-    const m = arrive1D(this.x, this.driveVel, this.clampX(goalX), WHEELLOADER_DRIVE_SPEED, WHEELLOADER_DRIVE_ACCEL, dt);
-    const x = this.clampX(m.pos); // never coast past a wall (e.g. after a shrinking resize)
-    this.wheelPhase += x - this.x;
-    this.x = x;
-    this.driveVel = x === m.pos ? m.vel : 0;
   }
 
   // Choose the balloon to shove and which way. Picks the nearest catchable, still-free,
@@ -345,7 +232,7 @@ export class WheelLoaderManager {
   }
 
   // Release the held balloon (unfreeze) and forget it.
-  private release(): void {
+  private dropHeld(): void {
     if (this.held) {
       this.held.dragged = false;
       this.held = null;
@@ -354,21 +241,14 @@ export class WheelLoaderManager {
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
 
-  // Remove the loader without starting a cooldown (used when the finale begins).
   // Releasing the held balloon lets it resume rising on its own.
-  clear(): void {
-    this.release();
-    this.state = 'idle';
-    this.lifeTimer = 0;
-    this.cooldownTimer = 0;
+  protected stow(): void {
+    this.dropHeld();
     this.shoving = false;
   }
 
   reset(): void {
-    this.clear();
-    this.x = 0;
-    this.animTime = 0;
-    this.wheelPhase = 0;
+    super.reset();
     this.facing = 1;
   }
 }

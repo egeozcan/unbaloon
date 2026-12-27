@@ -1,4 +1,4 @@
-import { arrive1D, arrive2D } from './motion';
+import { arrive2D } from './motion';
 import {
   EXCAVATOR_LIFETIME,
   EXCAVATOR_COOLDOWN,
@@ -21,10 +21,8 @@ import {
   EXCAVATOR_CHOMP_INTERVAL,
   EXCAVATOR_DEVOUR_DELAY,
 } from './constants';
-import { vehicleButtonRadius, vehicleButtonX, vehicleButtonY } from './buttonLayout';
 import { solveTwoLinkArm } from './armKinematics';
-
-export type ExcavatorState = 'idle' | 'active' | 'cooldown';
+import { GroundToy } from './toy';
 
 // The slice of a balloon the excavator needs. Balloon satisfies this structurally,
 // so the manager stays decoupled and unit-testable with fakes. Like the tractor the
@@ -52,13 +50,7 @@ export interface GrabTarget {
 // — the bite pops the balloon outright whatever its number (the only
 // full-pop-in-one in the game, unlike the tractor's layer-by-layer processing) —
 // then moves on to the next, roaming and working on its own, like the bulldozer.
-export class ExcavatorManager {
-  state: ExcavatorState = 'idle';
-
-  // Body centre x (chases its target). trackPhase animates the rolling tracks.
-  x: number = 0;
-  trackPhase: number = 0; // distance the tracks have rolled (CSS px, signed)
-  private driveVel = 0;
+export class ExcavatorManager extends GroundToy {
   private tipVX = 0;
   private tipVY = 0;
 
@@ -76,9 +68,6 @@ export class ExcavatorManager {
 
   private tipX: number = 0; // eased bucket-tip goal tracker (world space)
   private tipY: number = 0;
-  private animTime: number = 0;
-  private lifeTimer: number = 0;
-  private cooldownTimer: number = 0;
 
   // The balloon currently clamped in the bucket, the one being approached, and the
   // savoring timer that runs once the catch is hauled up to the perch.
@@ -86,30 +75,30 @@ export class ExcavatorManager {
   private target: GrabTarget | null = null;
   private devourTimer: number = 0;
 
-  private screenWidth: number = 0;
-  private screenHeight: number = 0;
+  constructor() {
+    super({
+      lifetime: EXCAVATOR_LIFETIME,
+      cooldown: EXCAVATOR_COOLDOWN,
+      fade: EXCAVATOR_FADE_DURATION,
+      sizeRatio: EXCAVATOR_SIZE_RATIO,
+      minSize: EXCAVATOR_MIN_SIZE,
+      side: 'left',
+      slot: 4,
+      speed: EXCAVATOR_DRIVE_SPEED,
+      accel: EXCAVATOR_DRIVE_ACCEL,
+      groundLocal: EXCAVATOR_GROUND_LOCAL,
+      bodyHalfRatio: EXCAVATOR_BODY_HALF_RATIO,
+    });
+  }
 
-  setScreenSize(width: number, height: number): void {
-    this.screenWidth = width;
-    this.screenHeight = height;
-    if (this.state === 'active') {
-      this.x = this.clampX(this.x); // keep the body on-screen after a resize / rotation
-      // A held balloon keeps its haul pose and savoring timer across a resize; only
-      // re-fold the arm when it's empty (the bucket would otherwise jump to rest).
-      if (!this.held) this.snapArmToRest();
-    }
+  protected refit(): void {
+    super.refit();
+    // A held balloon keeps its haul pose and savoring timer across a resize; only
+    // re-fold the arm when it's empty (the bucket would otherwise jump to rest).
+    if (!this.held) this.snapArmToRest();
   }
 
   // ── Sizing / geometry ──────────────────────────────────────────────────────
-
-  get size(): number {
-    return Math.max(EXCAVATOR_MIN_SIZE, this.screenWidth * EXCAVATOR_SIZE_RATIO);
-  }
-
-  // Body centre y — fixed near the bottom so the tracks ride along the floor.
-  get y(): number {
-    return this.screenHeight - this.size * EXCAVATOR_GROUND_LOCAL;
-  }
 
   get shoulderX(): number {
     return this.x + EXCAVATOR_SHOULDER_DX * this.size;
@@ -131,83 +120,15 @@ export class ExcavatorManager {
     return this.boomLen + this.stickLen;
   }
 
-  private get bodyHalf(): number {
-    return this.size * EXCAVATOR_BODY_HALF_RATIO;
+  // Distance the tracks have rolled (the renderer's name for wheelPhase here).
+  get trackPhase(): number {
+    return this.wheelPhase;
   }
 
-  // Keep the whole track base on-screen (the arm may overhang a wall, like a real
-  // excavator, but the body never does).
-  private clampX(x: number): number {
-    const left = this.bodyHalf;
-    const right = this.screenWidth - this.bodyHalf;
-    if (right <= left) return this.screenWidth / 2; // body wider than the viewport — centre it
-    return Math.max(left, Math.min(right, x));
-  }
+  // ── Spawning ───────────────────────────────────────────────────────────────
 
-  // ── Spawn button (5th in the shared left-edge column) ──────────────────────
-
-  get buttonRadius(): number {
-    return vehicleButtonRadius(this.screenWidth, this.screenHeight);
-  }
-
-  get buttonX(): number {
-    return vehicleButtonX(this.screenWidth, this.screenHeight);
-  }
-
-  get buttonY(): number {
-    return vehicleButtonY(4, this.screenWidth, this.screenHeight);
-  }
-
-  // Fade in on spawn, fade out at end of life.
-  get alpha(): number {
-    if (this.state !== 'active') return 0;
-    const fadeIn = Math.min(1, this.lifeTimer / 0.3);
-    const remaining = EXCAVATOR_LIFETIME - this.lifeTimer;
-    const fadeOut = Math.min(1, remaining / EXCAVATOR_FADE_DURATION);
-    return Math.max(0, Math.min(fadeIn, fadeOut));
-  }
-
-  // 0 → 1 as the cooldown completes (for the button's loading ring).
-  get cooldownProgress(): number {
-    if (this.state !== 'cooldown') return 1;
-    return Math.min(1, this.cooldownTimer / EXCAVATOR_COOLDOWN);
-  }
-
-  get isActive(): boolean {
-    return this.state === 'active';
-  }
-
-  get isAvailable(): boolean {
-    return this.state === 'idle';
-  }
-
-  // Gentle 0 → 1 oscillation for the idle button's invite-to-tap pulse.
-  get buttonPulse(): number {
-    return 0.5 + 0.5 * Math.sin(this.animTime * Math.PI * 2 * 0.8);
-  }
-
-  buttonHitTest(px: number, py: number): boolean {
-    const dx = px - this.buttonX;
-    const dy = py - this.buttonY;
-    const r = this.buttonRadius * 1.25; // generous touch target
-    return dx * dx + dy * dy <= r * r;
-  }
-
-  // Returns true if the tap summoned an excavator.
-  trySpawn(px: number, py: number): boolean {
-    if (this.state !== 'idle') return false;
-    if (!this.buttonHitTest(px, py)) return false;
-    this.spawn();
-    return true;
-  }
-
-  spawn(): void {
-    this.state = 'active';
-    this.lifeTimer = 0;
-    this.held = null;
-    this.target = null;
-    this.devourTimer = 0;
-    this.driveVel = 0;
+  protected deploy(): void {
+    this.vel = 0;
     this.tipVX = 0;
     this.tipVY = 0;
     this.x = this.clampX(this.screenWidth / 2); // roll on near the centre, then seek
@@ -251,21 +172,9 @@ export class ExcavatorManager {
     onChomp: (target: T) => void,
     onGrab?: () => void,
   ): void {
-    this.animTime += dt;
     this.chompPulse = Math.max(0, this.chompPulse - dt / EXCAVATOR_CHOMP_INTERVAL);
 
-    if (this.state === 'cooldown') {
-      this.cooldownTimer += dt;
-      if (this.cooldownTimer >= EXCAVATOR_COOLDOWN) {
-        this.state = 'idle';
-        this.cooldownTimer = 0;
-      }
-      return;
-    }
-
-    if (this.state !== 'active') return;
-
-    this.lifeTimer += dt;
+    if (!this.tick(dt)) return;
 
     if (this.held) {
       // Hold position, haul the catch aloft, and devour it in one big chomp.
@@ -288,36 +197,7 @@ export class ExcavatorManager {
     if (this.held) this.carryHeld();
     this.gripping = this.held !== null;
 
-    if (this.lifeTimer >= EXCAVATOR_LIFETIME) {
-      this.releaseHeld();
-      this.target = null;
-      this.gripping = false;
-      this.state = 'cooldown';
-      this.cooldownTimer = 0;
-    }
-  }
-
-  // Trundle the base toward a goal x, spinning the tracks by the distance moved (so
-  // a digger sitting still — holding or with no target — keeps its tracks at rest).
-  // The heavy base throttles up and brakes rather than jumping to full speed.
-  private drive(goalX: number, dt: number): void {
-    const m = arrive1D(this.x, this.driveVel, this.clampX(goalX), EXCAVATOR_DRIVE_SPEED, EXCAVATOR_DRIVE_ACCEL, dt);
-    const x = this.clampX(m.pos); // never coast past a wall (e.g. after a shrinking resize)
-    this.trackPhase += x - this.x;
-    this.x = x;
-    this.driveVel = x === m.pos ? m.vel : 0;
-  }
-
-  // Roll to a stop from the current speed (nothing to chase, or holding a catch).
-  // Roll to a stop at full braking deceleration.
-  private brake(dt: number): void {
-    const v = this.driveVel;
-    const dv = EXCAVATOR_DRIVE_ACCEL * dt;
-    const nv = Math.abs(v) <= dv ? 0 : v - Math.sign(v) * dv;
-    const x = this.clampX(this.x + (v + nv) * 0.5 * dt);
-    this.trackPhase += x - this.x;
-    this.x = x;
-    this.driveVel = nv;
+    this.retireIfSpent();
   }
 
   // Nearest free, poppable balloon the arm can reach once the base drives in under
@@ -457,22 +337,13 @@ export class ExcavatorManager {
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
 
-  // Remove the excavator without starting a cooldown (used when the finale begins),
-  // dropping anything held at once.
-  clear(): void {
+  protected stow(): void {
     this.releaseHeld();
     this.target = null;
-    this.gripping = false;
-    this.state = 'idle';
-    this.lifeTimer = 0;
-    this.cooldownTimer = 0;
   }
 
   reset(): void {
-    this.clear();
-    this.x = 0;
-    this.animTime = 0;
-    this.trackPhase = 0;
+    super.reset();
     this.chompPulse = 0;
   }
 }

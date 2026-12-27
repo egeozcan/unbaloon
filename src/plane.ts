@@ -22,10 +22,8 @@ import {
   MISSILE_RANGE_MIN,
   MISSILE_RANGE_MAX,
 } from './constants';
-import { vehicleButtonRadius, vehicleButtonX, vehicleButtonY } from './buttonLayout';
 import { flyStrafe, steer } from './flight';
-
-export type PlaneState = 'idle' | 'active' | 'cooldown';
+import { Toy } from './toy';
 
 // Minimal shape a missile/plane needs from a balloon. Balloon satisfies this
 // structurally, so the manager stays decoupled and unit-testable with fakes.
@@ -45,9 +43,7 @@ export interface Missile {
   target: MissileTarget | null;
 }
 
-export class PlaneManager {
-  state: PlaneState = 'idle';
-
+export class PlaneManager extends Toy {
   // Plane position and travel heading (radians).
   x: number = 0;
   y: number = 0;
@@ -56,9 +52,6 @@ export class PlaneManager {
   propAngle: number = 0;
   missiles: Missile[] = [];
 
-  private animTime: number = 0;
-  private lifeTimer: number = 0;
-  private cooldownTimer: number = 0;
   private fireTimer: number = 0;
 
   // The point the plane strafes around: cursor on desktop, last tap on touch.
@@ -72,12 +65,20 @@ export class PlaneManager {
   roll = 1;
   runAngle: number = 0;
 
-  private screenWidth: number = 0;
-  private screenHeight: number = 0;
+  constructor() {
+    super({
+      lifetime: PLANE_LIFETIME,
+      cooldown: PLANE_COOLDOWN,
+      fade: PLANE_FADE_DURATION,
+      sizeRatio: PLANE_SIZE_RATIO,
+      minSize: PLANE_MIN_SIZE,
+      side: 'left',
+      slot: 1,
+    });
+  }
 
   setScreenSize(width: number, height: number): void {
-    this.screenWidth = width;
-    this.screenHeight = height;
+    super.setScreenSize(width, height);
     if (this.focusX === 0 && this.focusY === 0) {
       this.focusX = width / 2;
       this.focusY = height / 2;
@@ -92,10 +93,6 @@ export class PlaneManager {
 
   // ── Sizing / geometry ──────────────────────────────────────────────────────
 
-  get size(): number {
-    return Math.max(PLANE_MIN_SIZE, this.screenWidth * PLANE_SIZE_RATIO);
-  }
-
   // How far past the focus each run flies before turning around.
   get overshoot(): number {
     const o = Math.min(this.screenWidth, this.screenHeight) * PLANE_OVERSHOOT_RATIO;
@@ -108,69 +105,10 @@ export class PlaneManager {
     return Math.max(MISSILE_RANGE_MIN, Math.min(MISSILE_RANGE_MAX, r));
   }
 
-  // Second button in the shared left-edge column (see buttonLayout.ts).
-  get buttonRadius(): number {
-    return vehicleButtonRadius(this.screenWidth, this.screenHeight);
-  }
+  // ── Spawning ───────────────────────────────────────────────────────────────
 
-  get buttonX(): number {
-    return vehicleButtonX(this.screenWidth, this.screenHeight);
-  }
-
-  get buttonY(): number {
-    return vehicleButtonY(1, this.screenWidth, this.screenHeight);
-  }
-
-  // Fade in on spawn, fade out at end of life.
-  get alpha(): number {
-    if (this.state !== 'active') return 0;
-    const fadeIn = Math.min(1, this.lifeTimer / 0.3);
-    const remaining = PLANE_LIFETIME - this.lifeTimer;
-    const fadeOut = Math.min(1, remaining / PLANE_FADE_DURATION);
-    return Math.max(0, Math.min(fadeIn, fadeOut));
-  }
-
-  // 0 → 1 as the cooldown completes (for the button's loading ring).
-  get cooldownProgress(): number {
-    if (this.state !== 'cooldown') return 1;
-    return Math.min(1, this.cooldownTimer / PLANE_COOLDOWN);
-  }
-
-  get isActive(): boolean {
-    return this.state === 'active';
-  }
-
-  get isAvailable(): boolean {
-    return this.state === 'idle';
-  }
-
-  // Gentle 0 → 1 oscillation for the idle button's invite-to-tap pulse.
-  get buttonPulse(): number {
-    return 0.5 + 0.5 * Math.sin(this.animTime * Math.PI * 2 * 0.8);
-  }
-
-  // ── Spawn button ───────────────────────────────────────────────────────────
-
-  buttonHitTest(px: number, py: number): boolean {
-    const dx = px - this.buttonX;
-    const dy = py - this.buttonY;
-    const r = this.buttonRadius * 1.25; // generous touch target
-    return dx * dx + dy * dy <= r * r;
-  }
-
-  // Returns true if the tap spawned a plane.
-  trySpawn(px: number, py: number): boolean {
-    if (this.state !== 'idle') return false;
-    if (!this.buttonHitTest(px, py)) return false;
-    this.spawn();
-    return true;
-  }
-
-  spawn(): void {
-    this.state = 'active';
-    this.lifeTimer = 0;
+  protected deploy(): void {
     this.fireTimer = MISSILE_FIRE_INTERVAL; // ready to fire as soon as a target exists
-    this.missiles = [];
     // Launch from the button, heading toward the current focus point.
     this.x = Math.max(this.size * 0.5, this.buttonX);
     this.y = this.buttonY;
@@ -191,32 +129,15 @@ export class PlaneManager {
     onHit: (target: T) => void,
     onFire?: () => void,
   ): void {
-    this.animTime += dt;
     this.propAngle += PLANE_PROP_SPEED * dt;
     this.setFocus(focusX, focusY);
-
-    if (this.state === 'cooldown') {
-      this.cooldownTimer += dt;
-      if (this.cooldownTimer >= PLANE_COOLDOWN) {
-        this.state = 'idle';
-        this.cooldownTimer = 0;
-      }
-      return;
-    }
-
-    if (this.state !== 'active') return;
-
-    this.lifeTimer += dt;
+    if (!this.tick(dt)) return;
 
     this.fly(dt);
     this.fire(dt, targets, onFire);
     this.updateMissiles(dt, targets, onHit);
 
-    if (this.lifeTimer >= PLANE_LIFETIME) {
-      this.state = 'cooldown';
-      this.cooldownTimer = 0;
-      this.missiles = [];
-    }
+    this.retireIfSpent();
   }
 
   // Bank toward the run's waypoint — a point past the focus, kept on-screen — so
@@ -344,18 +265,12 @@ export class PlaneManager {
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
 
-  // Remove the plane without starting a cooldown (used when the finale begins).
-  clear(): void {
-    this.state = 'idle';
-    this.lifeTimer = 0;
-    this.cooldownTimer = 0;
-    this.fireTimer = 0;
+  protected stow(): void {
     this.missiles = [];
   }
 
   reset(): void {
-    this.clear();
-    this.animTime = 0;
+    super.reset();
     this.propAngle = 0;
   }
 }

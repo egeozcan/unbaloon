@@ -16,10 +16,9 @@ import {
   PURPLE_PLANE_MARK_CAP,
   PURPLE_PLANE_RUN_TURN_BIAS,
 } from './constants';
-import { effectButtonX, effectButtonY, vehicleButtonRadius } from './buttonLayout';
 import { flyStrafe } from './flight';
-
-export type PurplePlaneState = 'idle' | 'active' | 'cooldown';
+import { segmentPointDistance } from './motion';
+import { Toy } from './toy';
 
 export interface SkywriterTarget {
   x: number;
@@ -39,13 +38,11 @@ export interface SkyPuff {
   radius: number;
 }
 
-export class PurplePlaneManager {
-  state: PurplePlaneState = 'idle';
+export class PurplePlaneManager extends Toy {
   x = 0;
   y = 0;
   heading = 0;
   propAngle = 0;
-  animTime = 0;
   sparklePulse = 0;
   trail: SkyPuff[] = [];
 
@@ -56,32 +53,40 @@ export class PurplePlaneManager {
   roll = 1;
   runAngle = 0;
 
-  private lifeTimer = 0;
-  private cooldownTimer = 0;
   private focusX = 0;
   private focusY = 0;
   private lastPuffX = 0;
   private lastPuffY = 0;
   private marked = new Set<SkywriterTarget>();
-  private screenWidth = 0;
-  private screenHeight = 0;
+
+  constructor() {
+    super({
+      lifetime: PURPLE_PLANE_LIFETIME,
+      cooldown: PURPLE_PLANE_COOLDOWN,
+      fade: PURPLE_PLANE_FADE_DURATION,
+      sizeRatio: PURPLE_PLANE_SIZE_RATIO,
+      minSize: PURPLE_PLANE_MIN_SIZE,
+      side: 'right',
+      slot: 5,
+    });
+  }
 
   setScreenSize(width: number, height: number): void {
-    this.screenWidth = width;
-    this.screenHeight = height;
+    super.setScreenSize(width, height);
     if (this.focusX === 0 && this.focusY === 0) {
       this.focusX = width / 2;
       this.focusY = height / 2;
     }
-    if (this.state === 'active') {
-      const margin = this.size * 0.5;
-      this.x = Math.max(margin, Math.min(width - margin, this.x));
-      this.y = Math.max(margin, Math.min(height - margin, this.y));
-    }
   }
 
-  get size(): number {
-    return Math.max(PURPLE_PLANE_MIN_SIZE, this.screenWidth * PURPLE_PLANE_SIZE_RATIO);
+  protected refit(): void {
+    this.moveTo(this.x, this.y);
+  }
+
+  protected moveTo(x: number, y: number): void {
+    const margin = this.size * 0.5;
+    this.x = Math.max(margin, Math.min(this.screenWidth - margin, x));
+    this.y = Math.max(margin, Math.min(this.screenHeight - margin, y));
   }
 
   get overshoot(): number {
@@ -92,62 +97,7 @@ export class PurplePlaneManager {
     return this.marked.size;
   }
 
-  get buttonRadius(): number {
-    return vehicleButtonRadius(this.screenWidth, this.screenHeight);
-  }
-
-  get buttonX(): number {
-    return effectButtonX(this.screenWidth, this.screenHeight);
-  }
-
-  get buttonY(): number {
-    return effectButtonY(5, this.screenWidth, this.screenHeight);
-  }
-
-  get alpha(): number {
-    if (this.state !== 'active') return 0;
-    return Math.max(0, Math.min(
-      1,
-      this.lifeTimer / 0.3,
-      (PURPLE_PLANE_LIFETIME - this.lifeTimer) / PURPLE_PLANE_FADE_DURATION,
-    ));
-  }
-
-  get cooldownProgress(): number {
-    if (this.state !== 'cooldown') return 1;
-    return Math.min(1, this.cooldownTimer / PURPLE_PLANE_COOLDOWN);
-  }
-
-  get isActive(): boolean {
-    return this.state === 'active';
-  }
-
-  get isAvailable(): boolean {
-    return this.state === 'idle';
-  }
-
-  get buttonPulse(): number {
-    return 0.5 + 0.5 * Math.sin(this.animTime * Math.PI * 2 * 0.8);
-  }
-
-  buttonHitTest(px: number, py: number): boolean {
-    const dx = px - this.buttonX;
-    const dy = py - this.buttonY;
-    const r = this.buttonRadius * 1.25;
-    return dx * dx + dy * dy <= r * r;
-  }
-
-  trySpawn(px: number, py: number): boolean {
-    if (this.state !== 'idle' || !this.buttonHitTest(px, py)) return false;
-    this.spawn();
-    return true;
-  }
-
-  spawn(): void {
-    this.state = 'active';
-    this.lifeTimer = 0;
-    this.trail = [];
-    this.marked.clear();
+  protected deploy(): void {
     this.sparklePulse = 0;
     this.x = Math.min(this.screenWidth - this.size * 0.5, this.buttonX);
     this.y = this.buttonY;
@@ -168,24 +118,14 @@ export class PurplePlaneManager {
     onHit: (target: T) => void,
     onSparkle?: () => void,
   ): void {
-    this.animTime += dt;
     this.propAngle += PURPLE_PLANE_PROP_SPEED * dt;
     this.sparklePulse = Math.max(0, this.sparklePulse - dt * 2.5);
     this.focusX = focusX;
     this.focusY = focusY;
     this.ageTrail(dt);
 
-    if (this.state === 'cooldown') {
-      this.cooldownTimer += dt;
-      if (this.cooldownTimer >= PURPLE_PLANE_COOLDOWN) {
-        this.state = 'idle';
-        this.cooldownTimer = 0;
-      }
-      return;
-    }
-    if (this.state !== 'active') return;
+    if (!this.tick(dt)) return;
 
-    this.lifeTimer += dt;
     const previousX = this.x;
     const previousY = this.y;
     const turned = this.fly(dt);
@@ -198,12 +138,7 @@ export class PurplePlaneManager {
       onSparkle?.();
     }
 
-    if (this.lifeTimer >= PURPLE_PLANE_LIFETIME) {
-      this.state = 'cooldown';
-      this.cooldownTimer = 0;
-      this.marked.clear();
-      this.trail = [];
-    }
+    this.retireIfSpent();
   }
 
   // Shared strafing flight (flight.ts, also flown by the plane); returns true on
@@ -276,37 +211,17 @@ export class PurplePlaneManager {
     return !target.loaded && !target.dragged && target.isDraggable && target.hitTest(target.x, target.y);
   }
 
-  clear(): void {
-    this.state = 'idle';
-    this.lifeTimer = 0;
-    this.cooldownTimer = 0;
+  protected stow(): void {
     this.marked.clear();
     this.trail = [];
     this.sparklePulse = 0;
   }
 
   reset(): void {
-    this.clear();
+    super.reset();
     this.x = 0;
     this.y = 0;
     this.heading = 0;
     this.propAngle = 0;
-    this.animTime = 0;
   }
-}
-
-function segmentPointDistance(
-  ax: number,
-  ay: number,
-  bx: number,
-  by: number,
-  px: number,
-  py: number,
-): number {
-  const dx = bx - ax;
-  const dy = by - ay;
-  const lengthSquared = dx * dx + dy * dy;
-  if (lengthSquared === 0) return Math.hypot(px - ax, py - ay);
-  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lengthSquared));
-  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
 }

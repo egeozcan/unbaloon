@@ -1,10 +1,9 @@
 import type { Balloon } from './balloon';
-import { vehicleButtonRadius, vehicleButtonX, vehicleButtonY } from './buttonLayout';
 import {
   GRADER_BLADE_DX, GRADER_BLADE_HALF, GRADER_COOLDOWN, GRADER_FADE_DURATION,
   GRADER_LIFETIME, GRADER_LIFT_DURATION, GRADER_TURN_DURATION,
 } from './constants';
-import { arrive1D } from './motion';
+import { GroundToy } from './toy';
 
 interface Lift {
   startY: number;
@@ -15,75 +14,74 @@ function free(b: Balloon): boolean {
   return b.isDraggable && !b.dragged && !b.loaded && b.hitTest(b.x, b.y);
 }
 
-export class GraderManager {
-  state: 'idle' | 'active' | 'cooldown' = 'idle';
-  x = 0;
-  wheelPhase = 0;
+export class GraderManager extends GroundToy {
   bladePulse = 0;
 
-  private width = 0;
-  private height = 0;
-  private animTime = 0;
-  private timer = 0;
   private direction = 1;
-  private velocity = 0;
   private turnRemaining = 0;
   private graded = new Set<Balloon>();
   private turnContacts = new Set<Balloon>();
   private lifts = new Map<Balloon, Lift>();
 
+  constructor() {
+    super({
+      lifetime: GRADER_LIFETIME,
+      cooldown: GRADER_COOLDOWN,
+      fade: GRADER_FADE_DURATION,
+      sizeRatio: 0.25,
+      minSize: 124,
+      side: 'left',
+      slot: 6,
+      speed: 115,
+      accel: 230,
+      groundLocal: 0.49,
+      bodyHalfRatio: 0.5,
+    });
+  }
+
   setScreenSize(width: number, height: number): void {
-    if (width === this.width && height === this.height) return;
-    this.width = width;
-    this.height = height;
-    this.x = Math.max(this.size / 2, Math.min(width - this.size / 2, this.x));
-    this.lifts.clear(); // the old release height no longer applies
-    this.velocity = 0;
+    const level = this.levelY;
+    super.setScreenSize(width, height);
+    if (this.levelY !== level) this.lifts.clear(); // the old release height no longer applies
+  }
+
+  protected refit(): void {
+    super.refit();
+    this.vel = 0;
   }
 
   get size(): number {
     // On small phones the centre blade must still reach a balloon at either wall.
-    return Math.min(this.width * 0.31, this.height * 0.62, Math.max(124, this.width * 0.25));
+    return Math.min(this.screenWidth * 0.31, this.screenHeight * 0.62, super.size);
   }
 
-  get y(): number { return this.height - this.size * 0.49; }
+  // Wide screens are graded at a brisker pace, so a pass never drags on.
+  protected get topSpeed(): number {
+    return Math.min(440, Math.max(super.topSpeed, this.screenWidth * 0.31));
+  }
+
+  protected get acceleration(): number {
+    return this.topSpeed * 2;
+  }
+
   get bladeX(): number { return this.x + this.size * GRADER_BLADE_DX; }
-  get levelY(): number { return this.height - Math.min(this.height * 0.6, this.size * 0.98); }
+  get levelY(): number {
+    return this.screenHeight - Math.min(this.screenHeight * 0.6, this.size * 0.98);
+  }
 
   // The grader backs up for the return run. Lift and slew the blade at each stop.
   get bladeTilt(): number {
     return this.direction * Math.cos(Math.PI * this.turnRemaining / GRADER_TURN_DURATION);
   }
 
-  get isActive(): boolean { return this.state === 'active'; }
-  get isAvailable(): boolean { return this.state === 'idle'; }
-  get buttonX(): number { return vehicleButtonX(this.width, this.height); }
-  get buttonY(): number { return vehicleButtonY(6, this.width, this.height); }
-  get buttonRadius(): number { return vehicleButtonRadius(this.width, this.height); }
-  get buttonPulse(): number { return 0.5 + 0.5 * Math.sin(this.animTime * Math.PI * 2 * 0.8); }
-  get cooldownProgress(): number {
-    return this.state === 'cooldown' ? Math.min(1, this.timer / GRADER_COOLDOWN) : 1;
-  }
-
-  get alpha(): number {
-    if (!this.isActive) return 0;
-    return Math.min(1, this.timer / 0.3, (GRADER_LIFETIME - this.timer) / GRADER_FADE_DURATION);
-  }
-
-  buttonHitTest(x: number, y: number): boolean {
-    return Math.hypot(x - this.buttonX, y - this.buttonY) <= this.buttonRadius * 1.25;
-  }
-
-  trySpawn(x: number, y: number): boolean {
-    if (!this.isAvailable || !this.buttonHitTest(x, y)) return false;
-    this.spawn();
-    return true;
-  }
-
-  spawn(): void {
-    this.clear();
-    this.state = 'active';
-    this.x = this.size / 2;
+  protected deploy(): void {
+    this.x = this.bodyHalf;
+    this.vel = 0;
+    this.wheelPhase = 0;
+    this.direction = 1;
+    this.turnRemaining = 0;
+    this.bladePulse = 0;
+    this.lifts.clear();
   }
 
   cancelLift(b: Balloon): void {
@@ -91,22 +89,10 @@ export class GraderManager {
   }
 
   update(dt: number, balloons: Balloon[], tap: (b: Balloon) => void): void {
-    this.animTime += dt;
-    if (this.isAvailable) return;
-    this.timer += dt;
+    const playing = this.tick(dt);
     // A final scoop can finish just after the grader fades out.
     this.updateLifts(dt, balloons);
-    if (this.state === 'cooldown') {
-      if (this.timer >= GRADER_COOLDOWN) this.clear();
-      return;
-    }
-    if (this.timer >= GRADER_LIFETIME) {
-      this.state = 'cooldown';
-      this.timer = 0;
-      this.graded.clear();
-      this.turnContacts.clear();
-      return;
-    }
+    if (!playing || this.retireIfSpent()) return;
 
     this.bladePulse = Math.max(0, this.bladePulse - dt * 4);
     if (this.turnRemaining > 0) {
@@ -116,12 +102,8 @@ export class GraderManager {
     }
 
     const from = this.bladeX;
-    const goal = this.direction > 0 ? this.width - this.size / 2 : this.size / 2;
-    const speed = Math.min(440, Math.max(115, this.width * 0.31));
-    const { pos, vel } = arrive1D(this.x, this.velocity, goal, speed, speed * 2, dt);
-    this.wheelPhase += pos - this.x;
-    this.x = pos;
-    this.velocity = vel;
+    const goal = this.direction > 0 ? this.screenWidth - this.bodyHalf : this.bodyHalf;
+    this.drive(goal, dt);
     if (from !== this.bladeX) this.sweep(from, balloons, tap);
     this.releaseSeparatedContacts();
 
@@ -148,8 +130,8 @@ export class GraderManager {
 
   private inReach(b: Balloon, from: number): boolean {
     const reach = this.size * GRADER_BLADE_HALF + b.radiusX;
-    return b.y <= this.height && b.y >= this.levelY + 32 &&
-      b.y + b.radiusY >= this.height - this.size * 0.4 &&
+    return b.y <= this.screenHeight && b.y >= this.levelY + 32 &&
+      b.y + b.radiusY >= this.screenHeight - this.size * 0.4 &&
       b.x >= Math.min(from, this.bladeX) - reach && b.x <= Math.max(from, this.bladeX) + reach;
   }
 
@@ -184,21 +166,13 @@ export class GraderManager {
     }
   }
 
-  clear(): void {
-    this.state = 'idle';
-    this.timer = 0;
-    this.turnRemaining = 0;
-    this.velocity = 0;
-    this.wheelPhase = 0;
-    this.bladePulse = 0;
-    this.direction = 1;
+  protected stow(): void {
     this.graded.clear();
     this.turnContacts.clear();
-    this.lifts.clear();
   }
 
-  reset(): void {
-    this.clear();
-    this.animTime = 0;
+  clear(): void {
+    super.clear();
+    this.lifts.clear();
   }
 }

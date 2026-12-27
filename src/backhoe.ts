@@ -1,4 +1,4 @@
-import { arrive1D, arrive2D } from './motion';
+import { arrive2D } from './motion';
 import {
   BACKHOE_LIFETIME,
   BACKHOE_COOLDOWN,
@@ -20,10 +20,9 @@ import {
   BACKHOE_RELEASE_DELAY,
   BACKHOE_RETARGET_DELAY,
 } from './constants';
-import { effectButtonX, effectButtonY, vehicleButtonRadius } from './buttonLayout';
 import { solveTwoLinkArm } from './armKinematics';
+import { GroundToy } from './toy';
 
-export type BackhoeState = 'idle' | 'active' | 'cooldown';
 export type BackhoeWorkPhase = 'seeking' | 'scooping' | 'swinging' | 'releasing';
 
 export interface BackhoeTarget {
@@ -38,13 +37,9 @@ export interface BackhoeTarget {
   hitTest(px: number, py: number): boolean;
 }
 
-export class BackhoeManager {
-  state: BackhoeState = 'idle';
+export class BackhoeManager extends GroundToy {
   workPhase: BackhoeWorkPhase = 'seeking';
-  x = 0;
   facing = 1;
-  wheelPhase = 0; // distance the wheels have rolled (CSS px, signed)
-  animTime = 0;
   // 0 = front loader bucket down at scoop height, 1 = raised to hand its balloon
   // up to the rear arm. Eased, so the loader visibly lifts and lowers.
   loaderLift = 0;
@@ -54,8 +49,6 @@ export class BackhoeManager {
   bucketY = 0;
   bucketAngle = 0;
 
-  private lifeTimer = 0;
-  private cooldownTimer = 0;
   private releaseTimer = 0;
   private immunityTimer = 0;
   private held: BackhoeTarget | null = null;
@@ -65,32 +58,33 @@ export class BackhoeManager {
   private tipY = 0;
   private tipVX = 0;
   private tipVY = 0;
-  private driveVel = 0;
   private scoopFromX = 0;
   private scoopFromY = 0;
   private destinationX = 0;
   private destinationY = 0;
-  private screenWidth = 0;
-  private screenHeight = 0;
 
-  setScreenSize(width: number, height: number): void {
-    this.screenWidth = width;
-    this.screenHeight = height;
-    if (this.state === 'active') {
-      this.x = this.clampX(this.x);
-      this.destinationX = this.clampBalloonX(this.destinationX, this.held?.radiusX ?? 0);
-      this.destinationY = this.clampBalloonY(this.destinationY, this.held?.radiusY ?? 0);
-      this.solveArm();
-      if (this.held) this.carryHeld();
-    }
+  constructor() {
+    super({
+      lifetime: BACKHOE_LIFETIME,
+      cooldown: BACKHOE_COOLDOWN,
+      fade: BACKHOE_FADE_DURATION,
+      sizeRatio: BACKHOE_SIZE_RATIO,
+      minSize: BACKHOE_MIN_SIZE,
+      side: 'right',
+      slot: 3,
+      speed: BACKHOE_DRIVE_SPEED,
+      accel: BACKHOE_DRIVE_ACCEL,
+      groundLocal: BACKHOE_GROUND_LOCAL,
+      bodyHalfRatio: BACKHOE_BODY_HALF_RATIO,
+    });
   }
 
-  get size(): number {
-    return Math.max(BACKHOE_MIN_SIZE, this.screenWidth * BACKHOE_SIZE_RATIO);
-  }
-
-  get y(): number {
-    return this.screenHeight - this.size * BACKHOE_GROUND_LOCAL;
+  protected refit(): void {
+    super.refit();
+    this.destinationX = this.clampBalloonX(this.destinationX, this.held?.radiusX ?? 0);
+    this.destinationY = this.clampBalloonY(this.destinationY, this.held?.radiusY ?? 0);
+    this.solveArm();
+    if (this.held) this.carryHeld();
   }
 
   // Pinned atop the rear kingpost (behind the cab), not on the cab itself.
@@ -122,17 +116,6 @@ export class BackhoeManager {
     return this.held !== null;
   }
 
-  private get bodyHalf(): number {
-    return this.size * BACKHOE_BODY_HALF_RATIO;
-  }
-
-  private clampX(x: number): number {
-    const left = this.bodyHalf;
-    const right = this.screenWidth - this.bodyHalf;
-    if (right <= left) return this.screenWidth / 2;
-    return Math.max(left, Math.min(right, x));
-  }
-
   private clampBalloonX(x: number, radius: number): number {
     return Math.max(radius + this.buttonRadius * 1.4, Math.min(
       this.screenWidth - radius - this.buttonRadius * 1.4,
@@ -146,69 +129,11 @@ export class BackhoeManager {
     return Math.max(top, Math.min(bottom, y));
   }
 
-  get buttonRadius(): number {
-    return vehicleButtonRadius(this.screenWidth, this.screenHeight);
-  }
-
-  get buttonX(): number {
-    return effectButtonX(this.screenWidth, this.screenHeight);
-  }
-
-  get buttonY(): number {
-    return effectButtonY(3, this.screenWidth, this.screenHeight);
-  }
-
-  get alpha(): number {
-    if (this.state !== 'active') return 0;
-    return Math.max(0, Math.min(
-      1,
-      this.lifeTimer / 0.3,
-      (BACKHOE_LIFETIME - this.lifeTimer) / BACKHOE_FADE_DURATION,
-    ));
-  }
-
-  get cooldownProgress(): number {
-    if (this.state !== 'cooldown') return 1;
-    return Math.min(1, this.cooldownTimer / BACKHOE_COOLDOWN);
-  }
-
-  get isActive(): boolean {
-    return this.state === 'active';
-  }
-
-  get isAvailable(): boolean {
-    return this.state === 'idle';
-  }
-
-  get buttonPulse(): number {
-    return 0.5 + 0.5 * Math.sin(this.animTime * Math.PI * 2 * 0.8);
-  }
-
-  buttonHitTest(px: number, py: number): boolean {
-    const dx = px - this.buttonX;
-    const dy = py - this.buttonY;
-    const r = this.buttonRadius * 1.25;
-    return dx * dx + dy * dy <= r * r;
-  }
-
-  trySpawn(px: number, py: number): boolean {
-    if (this.state !== 'idle' || !this.buttonHitTest(px, py)) return false;
-    this.spawn();
-    return true;
-  }
-
-  spawn(): void {
-    this.state = 'active';
-    this.workPhase = 'seeking';
-    this.lifeTimer = 0;
+  protected deploy(): void {
     this.releaseTimer = 0;
-    this.immunityTimer = 0;
-    this.held = null;
-    this.target = null;
-    this.immuneTarget = null;
     this.x = this.clampX(this.screenWidth / 2);
     this.facing = 1;
-    this.driveVel = 0;
+    this.vel = 0;
     this.loaderLift = 0;
     this.snapArmToRest();
   }
@@ -221,23 +146,13 @@ export class BackhoeManager {
     onScoop?: () => void,
     onDrop?: () => void,
   ): void {
-    this.animTime += dt;
     if (this.immunityTimer > 0) {
       this.immunityTimer -= dt;
       if (this.immunityTimer <= 0) this.immuneTarget = null;
     }
 
-    if (this.state === 'cooldown') {
-      this.cooldownTimer += dt;
-      if (this.cooldownTimer >= BACKHOE_COOLDOWN) {
-        this.state = 'idle';
-        this.cooldownTimer = 0;
-      }
-      return;
-    }
-    if (this.state !== 'active') return;
+    if (!this.tick(dt)) return;
 
-    this.lifeTimer += dt;
     if (this.held && !this.held.hitTest(this.held.x, this.held.y)) this.releaseHeld();
 
     if (!this.held) {
@@ -295,11 +210,7 @@ export class BackhoeManager {
       else this.carryHeld();
     }
 
-    if (this.lifeTimer >= BACKHOE_LIFETIME) {
-      this.releaseHeld();
-      this.state = 'cooldown';
-      this.cooldownTimer = 0;
-    }
+    this.retireIfSpent();
   }
 
   private pickTarget<T extends BackhoeTarget>(targets: T[]): T | null {
@@ -400,25 +311,6 @@ export class BackhoeManager {
     this.held.baseX = this.held.x;
   }
 
-  private drive(goalX: number, dt: number): void {
-    const m = arrive1D(this.x, this.driveVel, this.clampX(goalX), BACKHOE_DRIVE_SPEED, BACKHOE_DRIVE_ACCEL, dt);
-    const x = this.clampX(m.pos);
-    this.wheelPhase += x - this.x;
-    this.x = x;
-    this.driveVel = x === m.pos ? m.vel : 0;
-  }
-
-  // Roll to a stop at full braking deceleration.
-  private brake(dt: number): void {
-    const v = this.driveVel;
-    const dv = BACKHOE_DRIVE_ACCEL * dt;
-    const nv = Math.abs(v) <= dv ? 0 : v - Math.sign(v) * dv;
-    const x = this.clampX(this.x + (v + nv) * 0.5 * dt);
-    this.wheelPhase += x - this.x;
-    this.x = x;
-    this.driveVel = nv;
-  }
-
   private restPoint(): [number, number] {
     return [this.x - this.facing * this.size * 0.54, this.y - this.size * 0.48];
   }
@@ -456,22 +348,15 @@ export class BackhoeManager {
     this.solveArm();
   }
 
-  clear(): void {
+  protected stow(): void {
     this.releaseHeld();
     this.target = null;
     this.immuneTarget = null;
-    this.state = 'idle';
-    this.lifeTimer = 0;
-    this.cooldownTimer = 0;
     this.immunityTimer = 0;
-    this.snapArmToRest();
   }
 
   reset(): void {
-    this.clear();
-    this.x = 0;
-    this.animTime = 0;
-    this.wheelPhase = 0;
+    super.reset();
     this.facing = 1;
   }
 }
