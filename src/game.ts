@@ -19,6 +19,7 @@ import { BackhoeManager } from './backhoe';
 import { WheeledExcavatorManager } from './wheeledexcavator';
 import { PurplePlaneManager } from './purpleplane';
 import { QualityGovernor } from './quality';
+import { Toy } from './toy';
 import {
   NUMBER_WEIGHTS,
   VIBRATE_DURATION,
@@ -30,6 +31,31 @@ import {
   FINALE_FADE_DURATION,
   MISSILE_DAMAGE,
 } from './constants';
+
+// One summonable toy as the game sees it. Everything the toys have in common —
+// summoning, sizing, dragging, drawing, clearing — runs over the roster of these;
+// only `updateToys` addresses them one by one.
+interface RosterEntry {
+  toy: Toy;
+  layer: 'ground' | 'air' | 'weather';
+  pops: boolean; // pops balloons itself, so the wheel loader brings it some
+  // Takes a view of the toy rather than `toy` itself: the lighting pass paints it
+  // fully opaque and fades the result (see Game.draw).
+  draw: (view: Toy) => void;
+  drawBelow?: () => void; // projectiles in flight, just beneath the toy
+  drawButton: () => void;
+  playSpawn: () => void;
+}
+
+// A finger holding a toy.
+interface ToyHold {
+  toy: Toy;
+  startX: number;
+  startY: number;
+  // The balloon that was under the finger too. A vehicle can cover half a balloon, so if
+  // the finger turns out to be tapping rather than driving, the balloon gets the tap.
+  under: Balloon | null;
+}
 
 export class Game {
   private canvas: HTMLCanvasElement;
@@ -53,6 +79,7 @@ export class Game {
 
   // Drag tracking: pointer id → drag state
   private drags: Map<number, { balloon: Balloon; startX: number; startY: number; moved: boolean }> = new Map();
+  private holds: Map<number, ToyHold> = new Map();
 
   // Session and surprise systems
   private session: SessionManager;
@@ -70,6 +97,7 @@ export class Game {
   private backhoe: BackhoeManager;
   private wheeledExcavator: WheeledExcavatorManager;
   private purplePlane: PurplePlaneManager;
+  private readonly roster: RosterEntry[]; // in drawing order, back to front
   private previousPhase: Phase = 1;
 
   // Surprise counter
@@ -109,6 +137,60 @@ export class Game {
     this.backhoe = new BackhoeManager();
     this.wheeledExcavator = new WheeledExcavatorManager();
     this.purplePlane = new PurplePlaneManager();
+    this.roster = this.buildRoster();
+  }
+
+  // Ground vehicles ride just above the balloons (so blades, beds and buckets read
+  // against the balloon they are working on), then come the aircraft, and the weather
+  // in front of it all.
+  private buildRoster(): RosterEntry[] {
+    const r = this.renderer;
+    // `audio` is looked up when the sound plays, not now, so it stays swappable.
+    const entry = <T extends Toy>(
+      layer: RosterEntry['layer'],
+      toy: T,
+      draw: (view: T) => void,
+      drawButton: (toy: T) => void,
+      playSpawn: () => void,
+      extra: Partial<RosterEntry> = {},
+    ): RosterEntry => ({
+      layer,
+      toy,
+      pops: true,
+      draw: draw as RosterEntry['draw'],
+      drawButton: () => drawButton(toy),
+      playSpawn,
+      ...extra,
+    });
+    return [
+      entry('ground', this.bulldozer, v => r.drawBulldozer(v), t => r.drawBulldozerButton(t),
+        () => this.audio.playBulldozerSpawn()),
+      entry('ground', this.tractor, v => r.drawTractor(v), t => r.drawTractorButton(t),
+        () => this.audio.playTractorSpawn()),
+      entry('ground', this.excavator, v => r.drawExcavator(v), t => r.drawExcavatorButton(t),
+        () => this.audio.playExcavatorSpawn()),
+      // The water jet is drawn on its own, after the actor layer (see `draw`).
+      entry('ground', this.firetruck, v => r.drawFiretruck(v, false), t => r.drawFiretruckButton(t),
+        () => this.audio.playFiretruckSpawn(), { pops: false }),
+      entry('ground', this.wheelLoader, v => r.drawWheelLoader(v), t => r.drawWheelLoaderButton(t),
+        () => this.audio.playWheelLoaderSpawn(), { pops: false }),
+      entry('ground', this.jeep, v => r.drawJeep(v), t => r.drawJeepButton(t),
+        () => this.audio.playJeepSpawn()),
+      entry('ground', this.backhoe, v => r.drawBackhoe(v), t => r.drawBackhoeButton(t),
+        () => this.audio.playBackhoeSpawn(), { pops: false }),
+      entry('ground', this.wheeledExcavator, v => r.drawWheeledExcavator(v), t => r.drawWheeledExcavatorButton(t),
+        () => this.audio.playWheeledExcavatorSpawn()),
+      entry('ground', this.grader, v => r.drawGrader(v), t => r.drawGraderButton(t),
+        () => this.audio.playGraderSpawn()),
+      entry('air', this.helicopter, v => r.drawHelicopter(v), t => r.drawHelicopterButton(t),
+        () => this.audio.playHelicopterSpawn(), { drawBelow: () => r.drawDarts(this.helicopter.darts) }),
+      entry('air', this.plane, v => r.drawPlane(v), t => r.drawPlaneButton(t),
+        () => this.audio.playPlaneSpawn(), { drawBelow: () => r.drawMissiles(this.plane.missiles) }),
+      entry('air', this.purplePlane, v => r.drawPurplePlane(v), t => r.drawPurplePlaneButton(t),
+        () => this.audio.playPurplePlaneSpawn()),
+      entry('weather', this.rainCloud, v => r.drawRainCloud(v), t => r.drawRainCloudButton(t),
+        () => this.audio.playRainSpawn(), { pops: false }),
+    ];
   }
 
   start(): void {
@@ -173,6 +255,24 @@ export class Game {
     // Remove off-screen and dead balloons
     this.balloons = this.balloons.filter(b => !b.isOffScreen() && !b.isDead());
 
+    this.updateToys(dt);
+
+    // Update surprise events
+    this.surprise.update(dt);
+
+    // Try to fire pending surprise event
+    if (this.surprise.hasPendingEvent() && this.finaleState === 'none') {
+      const windDown = phase === 3;
+      const eventType = this.surprise.consumePendingEvent(this.lastPopX, this.lastPopY, windDown);
+      if (eventType) {
+        this.playSurpriseSound(eventType);
+      }
+    }
+  }
+
+  // Each toy wants something different from the game, so they are updated one by one.
+  // The order matters where toys compete for a balloon: whoever claims it first has it.
+  private updateToys(dt: number): void {
     // Balloons riding the tractor's trailer are committed to it — exclude them
     // from every other vehicle's targeting so nothing fights over a balloon.
     const freeBalloons = this.balloons.filter(b => !b.loaded);
@@ -274,19 +374,9 @@ export class Game {
     // floor and shoves low balloons horizontally under the nearest active popping
     // vehicle so those vehicles can finish them. Feed it the positions of whichever
     // poppers are currently out; with none out it simply idles.
-    const poppers = [
-      this.helicopter,
-      this.plane,
-      this.bulldozer,
-      this.tractor,
-      this.excavator,
-      this.jeep,
-      this.wheeledExcavator,
-      this.purplePlane,
-      this.grader,
-    ]
-      .filter(v => v.isActive)
-      .map(v => ({ x: v.x, y: v.y }));
+    const poppers = this.roster
+      .filter(({ toy, pops }) => pops && toy.isActive)
+      .map(({ toy }) => ({ x: toy.x, y: toy.y }));
     this.wheelLoader.update(dt, this.balloons.filter(b => !b.loaded), poppers);
 
     // Grade after the other toys have claimed their balloons. A loader release
@@ -297,18 +387,6 @@ export class Game {
       targets = targets.filter(b => !held.has(b));
     }
     this.grader.update(dt, targets, b => this.tapBalloon(b));
-
-    // Update surprise events
-    this.surprise.update(dt);
-
-    // Try to fire pending surprise event
-    if (this.surprise.hasPendingEvent() && this.finaleState === 'none') {
-      const windDown = phase === 3;
-      const eventType = this.surprise.consumePendingEvent(this.lastPopX, this.lastPopY, windDown);
-      if (eventType) {
-        this.playSurpriseSound(eventType);
-      }
-    }
   }
 
   private draw(): void {
@@ -338,47 +416,24 @@ export class Game {
     // Vehicles get the toy lighting pass (volume, rim, outline). All of them are
     // painted and lit up front in one batch (see Scenery.prepareLitActors), then
     // stamped below in z-order.
-    type Vehicle = { x: number; y: number; size: number; alpha: number };
-    type Entry = { m: Vehicle; draw: (v: Vehicle) => void; ground: boolean };
-    const r = this.renderer;
-    const entry = <M extends Vehicle>(m: M, draw: (v: M) => void, ground: boolean): Entry =>
-      ({ m, draw: draw as (v: Vehicle) => void, ground });
-    const vehicles: Entry[] = [
-      entry(this.bulldozer, (v) => r.drawBulldozer(v), true),
-      entry(this.tractor, (v) => r.drawTractor(v), true),
-      entry(this.excavator, (v) => r.drawExcavator(v), true),
-      entry(this.firetruck, (v) => r.drawFiretruck(v, !actorCtx), true),
-      entry(this.wheelLoader, (v) => r.drawWheelLoader(v), true),
-      entry(this.jeep, (v) => r.drawJeep(v), true),
-      entry(this.backhoe, (v) => r.drawBackhoe(v), true),
-      entry(this.wheeledExcavator, (v) => r.drawWheeledExcavator(v), true),
-      entry(this.grader, (v) => r.drawGrader(v), true),
-      entry(this.helicopter, (v) => r.drawHelicopter(v), false),
-      entry(this.plane, (v) => r.drawPlane(v), false),
-      entry(this.purplePlane, (v) => r.drawPurplePlane(v), false),
-    ];
-    const drawOf = new Map(vehicles.map(e => [e.m, e.draw]));
+    const vehicles = this.roster.filter(({ layer }) => layer !== 'weather');
     let batched = false;
     if (actorCtx) {
       batched = this.scenery.prepareLitActors(
         vehicles
-          .filter(({ m }) => m.alpha > 0)
-          .map(({ m, draw, ground }) => ({
-            key: m, x: m.x, y: m.y, size: m.size, alpha: m.alpha, ground,
+          .filter(({ toy }) => toy.alpha > 0)
+          .map(({ toy, draw, layer }) => ({
+            key: toy, x: toy.x, y: toy.y, size: toy.size, alpha: toy.alpha, ground: layer === 'ground',
             paint: (scratch: CanvasRenderingContext2D) => {
-              // Draw fully opaque (a view of the manager with alpha pinned to 1);
-              // the fade is applied once when stamping, so parts never ghost.
-              r.setContext(scratch);
-              draw(Object.create(m, { alpha: { value: 1 } }) as Vehicle);
+              // Draw fully opaque (a view of the toy with alpha pinned to 1); the
+              // fade is applied once when stamping, so parts never ghost.
+              this.renderer.setContext(scratch);
+              draw(Object.create(toy, { alpha: { value: 1 } }) as Toy);
             },
           })),
       );
-      r.setContext(actorCtx);
+      this.renderer.setContext(actorCtx);
     }
-    const lit = (m: Vehicle): void => {
-      if (batched && m.alpha > 0 && this.scenery.stampLitActor(actorCtx!, m)) return;
-      drawOf.get(m)!(m);
-    };
 
     // The skywriter ribbon sits behind balloons so its delayed marks stay readable
     // without obscuring the toys in the playfield.
@@ -390,43 +445,11 @@ export class Game {
       this.renderer.drawBalloon(b);
     }
 
-    // Bulldozer is a ground vehicle — it rides just above the balloons (so its
-    // blade reads against the balloon it's shoving) but below the aircraft.
-    lit(this.bulldozer);
-
-    // Tractor is a ground vehicle too — drawn over the balloons so its trailer
-    // deck cradles the loaded ones, but below the aircraft.
-    lit(this.tractor);
-
-    // Excavator is a ground vehicle as well — drawn over the balloons so its arm
-    // and bucket read against the balloon it's gripping (alpha 0 when not out, so it
-    // simply doesn't draw then).
-    lit(this.excavator);
-
-    // Fire truck is a ground vehicle too — drawn over the balloons so its water jet
-    // reads against the balloons it is wetting (alpha 0 when not out).
-    lit(this.firetruck);
-
-    // Wheel loader is a ground vehicle as well — drawn over the balloons so its bucket
-    // reads against the balloon it is shoving (alpha 0 when not out).
-    lit(this.wheelLoader);
-
-    // New ground toys share the same over-balloon layer so their bumper, scoop, and
-    // swinging buckets remain legible against the balloons they touch.
-    lit(this.jeep);
-    lit(this.backhoe);
-    lit(this.wheeledExcavator);
-    lit(this.grader);
-
-    // Darts and helicopter ride above the balloons
-    this.renderer.drawDarts(this.helicopter.darts);
-    lit(this.helicopter);
-
-    // Missiles and both planes ride above the balloons too.
-    this.renderer.drawMissiles(this.plane.missiles);
-    lit(this.plane);
-    lit(this.purplePlane);
-
+    for (const { toy, draw, drawBelow } of vehicles) {
+      drawBelow?.();
+      if (batched && toy.alpha > 0 && this.scenery.stampLitActor(actorCtx!, toy)) continue;
+      draw(toy);
+    }
 
     // Surprise events above balloons (bubbles)
     if (event) {
@@ -451,28 +474,18 @@ export class Game {
         if (b.state === 'popping') this.renderer.drawBalloon(b);
       }
       this.renderer.drawPopFx();
-      this.renderer.drawFiretruckWater(this.firetruck);
     }
-    this.renderer.drawRainCloud(this.rainCloud);
+    this.renderer.drawFiretruckWater(this.firetruck);
+    for (const { toy, layer, draw } of this.roster) {
+      if (layer === 'weather') draw(toy);
+    }
 
     if (actorCtx) this.scenery.drawPost(ctx, t);
 
-    // Spawn buttons (UI) — hidden while their vehicle is out and during the
-    // finale (when spawning is disabled). The plane button stacks below the heli.
+    // Spawn buttons (UI) — each hides itself while its toy is out, and all of them
+    // are gone during the finale (when spawning is disabled).
     if (this.finaleState === 'none') {
-      this.renderer.drawHelicopterButton(this.helicopter);
-      this.renderer.drawPlaneButton(this.plane);
-      this.renderer.drawBulldozerButton(this.bulldozer);
-      this.renderer.drawTractorButton(this.tractor);
-      this.renderer.drawExcavatorButton(this.excavator);
-      this.renderer.drawFiretruckButton(this.firetruck);
-      this.renderer.drawGraderButton(this.grader);
-      this.renderer.drawRainCloudButton(this.rainCloud);
-      this.renderer.drawWheelLoaderButton(this.wheelLoader);
-      this.renderer.drawJeepButton(this.jeep);
-      this.renderer.drawBackhoeButton(this.backhoe);
-      this.renderer.drawWheeledExcavatorButton(this.wheeledExcavator);
-      this.renderer.drawPurplePlaneButton(this.purplePlane);
+      for (const { drawButton } of this.roster) drawButton();
     }
 
     // Finale fade overlay
@@ -590,78 +603,41 @@ export class Game {
     return null;
   }
 
+  // The toy a finger at (x, y) gets hold of, if any: the topmost one, as drawn.
+  private grabToy(id: number, x: number, y: number): Toy | null {
+    for (let i = this.roster.length - 1; i >= 0; i--) {
+      const { toy } = this.roster[i];
+      if (toy.tryGrab(id, x, y)) return toy;
+    }
+    return null;
+  }
+
   private handlePointerDown(id: number, x: number, y: number): void {
-    // Vehicle spawn buttons / dragging take priority (never during the finale)
+    // A mouse button let go of outside the window never told us.
+    this.letGoOfToy(id);
+
+    // Spawn buttons take priority (never during the finale)
     if (this.finaleState === 'none') {
-      if (this.helicopter.trySpawn(x, y)) {
-        this.audio.playHelicopterSpawn();
-        return;
+      for (const { toy, playSpawn } of this.roster) {
+        if (toy.trySpawn(x, y)) {
+          playSpawn();
+          return;
+        }
       }
-      if (this.plane.trySpawn(x, y)) {
-        this.audio.playPlaneSpawn();
-        return;
-      }
-      if (this.bulldozer.trySpawn(x, y)) {
-        this.audio.playBulldozerSpawn();
-        return;
-      }
-      if (this.tractor.trySpawn(x, y)) {
-        this.audio.playTractorSpawn();
-        return;
-      }
-      if (this.excavator.trySpawn(x, y)) {
-        this.audio.playExcavatorSpawn();
-        return;
-      }
-      if (this.firetruck.trySpawn(x, y)) {
-        this.audio.playFiretruckSpawn();
-        return;
-      }
-      if (this.grader.trySpawn(x, y)) {
-        this.audio.playGraderSpawn();
-        return;
-      }
-      if (this.rainCloud.trySpawn(x, y)) {
-        this.audio.playRainSpawn();
-        return;
-      }
-      if (this.wheelLoader.trySpawn(x, y)) {
-        this.audio.playWheelLoaderSpawn();
-        return;
-      }
-      if (this.jeep.trySpawn(x, y)) {
-        this.audio.playJeepSpawn();
-        return;
-      }
-      if (this.backhoe.trySpawn(x, y)) {
-        this.audio.playBackhoeSpawn();
-        return;
-      }
-      if (this.wheeledExcavator.trySpawn(x, y)) {
-        this.audio.playWheeledExcavatorSpawn();
-        return;
-      }
-      if (this.purplePlane.trySpawn(x, y)) {
-        this.audio.playPurplePlaneSpawn();
-        return;
-      }
-      if (this.helicopter.tryGrab(id, x, y)) {
-        return;
-      }
-      if (this.jeep.tryGrab(id, x, y)) {
-        return;
-      }
+    }
+
+    // Bubbles pop whatever else the finger lands on
+    if (this.surprise.bubbleHitTest(x, y)) this.audio.playBubbleBloop();
+
+    const toy = this.grabToy(id, x, y);
+    if (toy) {
+      this.holds.set(id, { toy, startX: x, startY: y, under: this.findBalloon(x, y) });
+      return;
     }
 
     // A tap in the play area becomes the plane's focus point.
     this.focusX = x;
     this.focusY = y;
-
-    // Check bubbles first (non-consuming)
-    const bubbleHit = this.surprise.bubbleHitTest(x, y);
-    if (bubbleHit) {
-      this.audio.playBubbleBloop();
-    }
 
     const b = this.findBalloon(x, y);
     if (b) {
@@ -695,8 +671,13 @@ export class Game {
       this.focusY = y;
     }
 
-    if (this.helicopter.drag(id, x, y)) return;
-    if (this.jeep.drag(id, x, y)) return;
+    const hold = this.holds.get(id);
+    if (hold) {
+      if (Math.hypot(x - hold.startX, y - hold.startY) >= Game.DRAG_THRESHOLD) hold.under = null;
+      // If the toy has had its time and left, the finger just carries on with nothing.
+      hold.toy.drag(id, x, y);
+      return;
+    }
 
     const drag = this.drags.get(id);
     if (!drag) return;
@@ -713,8 +694,16 @@ export class Game {
   }
 
   private handlePointerUp(id: number): void {
-    if (this.helicopter.release(id)) return;
-    if (this.jeep.release(id)) return;
+    const hold = this.letGoOfToy(id);
+    if (hold) {
+      const { under, startX, startY } = hold;
+      if (under && !under.loaded && this.balloons.includes(under) && under.hitTest(under.x, under.y)) {
+        this.focusX = startX;
+        this.focusY = startY;
+        this.tapBalloon(under);
+      }
+      return;
+    }
 
     const drag = this.drags.get(id);
     if (!drag) return;
@@ -726,6 +715,21 @@ export class Game {
       this.audio.playTractorLoad();
     }
     this.drags.delete(id);
+  }
+
+  private letGoOfToy(id: number): ToyHold | undefined {
+    const hold = this.holds.get(id);
+    this.holds.delete(id);
+    hold?.toy.release(id);
+    return hold;
+  }
+
+  // Take everything out of every finger's grip.
+  private dropDrags(): void {
+    for (const { balloon } of this.drags.values()) balloon.dragged = false;
+    this.drags.clear();
+    for (const { toy } of this.holds.values()) toy.letGo();
+    this.holds.clear();
   }
 
   // ── Sound helpers ─────────────────────────────────────────────────────────
@@ -764,27 +768,10 @@ export class Game {
   private enterFinale(): void {
     this.finaleState = 'waiting';
     this.finaleTimer = 0;
-    // Force-release all drags
-    for (const [, drag] of this.drags) {
-      drag.balloon.dragged = false;
-    }
-    this.drags.clear();
-    // Remove the helicopter, plane, bulldozer and tractor (and their projectiles)
-    // for the finale; clearing the bulldozer/tractor also releases any balloon
+    this.dropDrags();
+    // Put every toy away (projectiles included), which also lets go of any balloon
     // they were holding.
-    this.helicopter.clear();
-    this.plane.clear();
-    this.bulldozer.clear();
-    this.tractor.clear();
-    this.rainCloud.clear();
-    this.excavator.clear();
-    this.firetruck.clear();
-    this.wheelLoader.clear();
-    this.grader.clear();
-    this.jeep.clear();
-    this.backhoe.clear();
-    this.wheeledExcavator.clear();
-    this.purplePlane.clear();
+    for (const { toy } of this.roster) toy.clear();
   }
 
   private updateFinale(dt: number): void {
@@ -851,39 +838,11 @@ export class Game {
     this.lastPopY = 0;
     this.surprise.reset();
     this.surprise.setScreenSize(this.width, this.height);
-    this.helicopter.reset();
-    this.helicopter.setScreenSize(this.width, this.height);
-    this.plane.reset();
-    this.plane.setScreenSize(this.width, this.height);
-    this.bulldozer.reset();
-    this.bulldozer.setScreenSize(this.width, this.height);
-    this.tractor.reset();
-    this.tractor.setScreenSize(this.width, this.height);
-    this.rainCloud.reset();
-    this.rainCloud.setScreenSize(this.width, this.height);
-    this.excavator.reset();
-    this.excavator.setScreenSize(this.width, this.height);
-    this.firetruck.reset();
-    this.firetruck.setScreenSize(this.width, this.height);
-    this.wheelLoader.reset();
-    this.wheelLoader.setScreenSize(this.width, this.height);
-    this.grader.reset();
-    this.grader.setScreenSize(this.width, this.height);
-    this.jeep.reset();
-    this.jeep.setScreenSize(this.width, this.height);
-    this.backhoe.reset();
-    this.backhoe.setScreenSize(this.width, this.height);
-    this.wheeledExcavator.reset();
-    this.wheeledExcavator.setScreenSize(this.width, this.height);
-    this.purplePlane.reset();
-    this.purplePlane.setScreenSize(this.width, this.height);
+    for (const { toy } of this.roster) toy.reset();
     this.focusX = this.width / 2;
     this.focusY = this.height / 2;
     this.session.reset();
-    for (const [, drag] of this.drags) {
-      drag.balloon.dragged = false;
-    }
-    this.drags.clear();
+    this.dropDrags();
 
     this.running = true;
     this.lastTime = performance.now();
@@ -944,13 +903,7 @@ export class Game {
       if (document.hidden) {
         this.running = false;
         cancelAnimationFrame(this.rafId);
-        // Release all drags
-        for (const [id, drag] of this.drags) {
-          drag.balloon.dragged = false;
-          this.drags.delete(id);
-        }
-        this.helicopter.releaseAll();
-        this.jeep.releaseAll();
+        this.dropDrags();
       } else {
         this.running = true;
         this.lastTime = performance.now();
@@ -969,19 +922,7 @@ export class Game {
     this.canvas.height = Math.round(this.height * this.dpr);
     updateButtonInsets(this.canvas);
     this.surprise.setScreenSize(this.width, this.height);
-    this.helicopter.setScreenSize(this.width, this.height);
-    this.plane.setScreenSize(this.width, this.height);
-    this.bulldozer.setScreenSize(this.width, this.height);
-    this.tractor.setScreenSize(this.width, this.height);
-    this.rainCloud.setScreenSize(this.width, this.height);
-    this.excavator.setScreenSize(this.width, this.height);
-    this.firetruck.setScreenSize(this.width, this.height);
-    this.wheelLoader.setScreenSize(this.width, this.height);
-    this.grader.setScreenSize(this.width, this.height);
-    this.jeep.setScreenSize(this.width, this.height);
-    this.backhoe.setScreenSize(this.width, this.height);
-    this.wheeledExcavator.setScreenSize(this.width, this.height);
-    this.purplePlane.setScreenSize(this.width, this.height);
+    for (const { toy } of this.roster) toy.setScreenSize(this.width, this.height);
     this.scenery.resize(this.width, this.height, this.dpr);
   }
 }

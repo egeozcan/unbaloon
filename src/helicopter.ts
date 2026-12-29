@@ -20,9 +20,7 @@ import {
   HELICOPTER_TILT_PER_SPEED,
 } from './constants';
 import { smoothToward } from './motion';
-import { vehicleButtonRadius, vehicleButtonX, vehicleButtonY } from './buttonLayout';
-
-export type HeliState = 'idle' | 'active' | 'cooldown';
+import { Toy, type Grip } from './toy';
 
 export interface Dart {
   x: number;
@@ -41,9 +39,7 @@ export interface DartTarget {
   hitTest(px: number, py: number): boolean;
 }
 
-export class HelicopterManager {
-  state: HeliState = 'idle';
-
+export class HelicopterManager extends Toy {
   // Hover anchor (where the helicopter sits / was last dragged to).
   x: number = 0;
   y: number = 0;
@@ -56,34 +52,22 @@ export class HelicopterManager {
   private lastX: number = 0;
   private velX: number = 0;
 
-  private animTime: number = 0;
   private bobOffset: number = 0;
-  private lifeTimer: number = 0;
-  private cooldownTimer: number = 0;
   private fireTimer: number = 0;
-  private grabbedBy: number | null = null;
-  private grabDX: number = 0; // pointer→body offset captured at grab time
-  private grabDY: number = 0;
 
-  private screenWidth: number = 0;
-  private screenHeight: number = 0;
-
-  setScreenSize(width: number, height: number): void {
-    this.screenWidth = width;
-    this.screenHeight = height;
-    // Keep an active helicopter on-screen after a resize / rotation.
-    if (this.state === 'active') {
-      const half = this.size * 0.5;
-      this.x = Math.max(half, Math.min(this.screenWidth - half, this.x));
-      this.y = Math.max(half, Math.min(this.screenHeight - half, this.y));
-    }
+  constructor() {
+    super({
+      lifetime: HELICOPTER_LIFETIME,
+      cooldown: HELICOPTER_COOLDOWN,
+      fade: HELICOPTER_FADE_DURATION,
+      sizeRatio: HELICOPTER_SIZE_RATIO,
+      minSize: HELICOPTER_MIN_SIZE,
+      side: 'left',
+      slot: 0,
+    });
   }
 
   // ── Sizing / geometry ──────────────────────────────────────────────────────
-
-  get size(): number {
-    return Math.max(HELICOPTER_MIN_SIZE, this.screenWidth * HELICOPTER_SIZE_RATIO);
-  }
 
   // How far the helicopter can target and how far a dart travels before fizzling.
   get dartRange(): number {
@@ -91,76 +75,13 @@ export class HelicopterManager {
     return Math.max(DART_RANGE_MIN, Math.min(DART_RANGE_MAX, r));
   }
 
-  // First button in the shared left-edge column (see buttonLayout.ts).
-  get buttonRadius(): number {
-    return vehicleButtonRadius(this.screenWidth, this.screenHeight);
-  }
-
-  get buttonX(): number {
-    return vehicleButtonX(this.screenWidth, this.screenHeight);
-  }
-
-  get buttonY(): number {
-    return vehicleButtonY(0, this.screenWidth, this.screenHeight);
-  }
-
   // Vertical position used for both drawing and firing (includes hover bob).
   get displayY(): number {
     return this.y + this.bobOffset;
   }
 
-  // Fade in on spawn, fade out at end of life.
-  get alpha(): number {
-    if (this.state !== 'active') return 0;
-    const fadeIn = Math.min(1, this.lifeTimer / 0.3);
-    const remaining = HELICOPTER_LIFETIME - this.lifeTimer;
-    const fadeOut = Math.min(1, remaining / HELICOPTER_FADE_DURATION);
-    return Math.max(0, Math.min(fadeIn, fadeOut));
-  }
-
-  // 0 → 1 as the cooldown completes (for the button's loading ring).
-  get cooldownProgress(): number {
-    if (this.state !== 'cooldown') return 1;
-    return Math.min(1, this.cooldownTimer / HELICOPTER_COOLDOWN);
-  }
-
-  get isActive(): boolean {
-    return this.state === 'active';
-  }
-
-  get isAvailable(): boolean {
-    return this.state === 'idle';
-  }
-
-  // Gentle 0 → 1 oscillation for the idle button's invite-to-tap pulse.
-  get buttonPulse(): number {
-    return 0.5 + 0.5 * Math.sin(this.animTime * Math.PI * 2 * 0.8);
-  }
-
-  // ── Spawn button ───────────────────────────────────────────────────────────
-
-  buttonHitTest(px: number, py: number): boolean {
-    const dx = px - this.buttonX;
-    const dy = py - this.buttonY;
-    // Generous touch target: a little larger than the visible radius.
-    const r = this.buttonRadius * 1.25;
-    return dx * dx + dy * dy <= r * r;
-  }
-
-  // Returns true if the tap spawned a helicopter.
-  trySpawn(px: number, py: number): boolean {
-    if (this.state !== 'idle') return false;
-    if (!this.buttonHitTest(px, py)) return false;
-    this.spawn();
-    return true;
-  }
-
-  spawn(): void {
-    this.state = 'active';
-    this.lifeTimer = 0;
+  protected deploy(): void {
     this.fireTimer = DART_FIRE_INTERVAL; // ready to fire as soon as a target exists
-    this.darts = [];
-    this.grabbedBy = null;
     // Spawn at the button, nudged on-screen so the rotor isn't clipped.
     this.x = Math.max(this.size * 0.5 + 4, this.buttonX);
     this.y = this.buttonY;
@@ -172,37 +93,23 @@ export class HelicopterManager {
 
   // ── Dragging ───────────────────────────────────────────────────────────────
 
-  tryGrab(id: number, px: number, py: number): boolean {
-    if (this.state !== 'active') return false;
-    const dx = px - this.x;
-    const dy = py - this.displayY;
-    const r = this.size * HELICOPTER_GRAB_RADIUS_RATIO;
-    if (dx * dx + dy * dy > r * r) return false;
-    this.grabbedBy = id;
-    // Remember where on the body the grab landed so it doesn't snap to the pointer.
-    this.grabDX = this.x - px;
-    this.grabDY = this.displayY - py;
-    return true;
+  protected refit(): void {
+    this.moveTo(this.x, this.displayY);
   }
 
-  drag(id: number, px: number, py: number): boolean {
-    if (this.grabbedBy !== id) return false;
-    // Preserve the grab offset (and cancel the bob) so the body tracks the pointer
-    // smoothly, then clamp so it stays on screen.
+  protected gripAt(px: number, py: number): Grip | null {
+    return Math.hypot(px - this.x, py - this.displayY) <= this.size * HELICOPTER_GRAB_RADIUS_RATIO ? 'body' : null;
+  }
+
+  // The finger holds the helicopter where it is drawn, bob included.
+  protected anchor(): [number, number] {
+    return [this.x, this.displayY];
+  }
+
+  protected moveTo(x: number, y: number): void {
     const half = this.size * 0.5;
-    this.x = Math.max(half, Math.min(this.screenWidth - half, px + this.grabDX));
-    this.y = Math.max(half, Math.min(this.screenHeight - half, py + this.grabDY - this.bobOffset));
-    return true;
-  }
-
-  release(id: number): boolean {
-    if (this.grabbedBy !== id) return false;
-    this.grabbedBy = null;
-    return true;
-  }
-
-  releaseAll(): void {
-    this.grabbedBy = null;
+    this.x = Math.max(half, Math.min(this.screenWidth - half, x));
+    this.y = Math.max(half, Math.min(this.screenHeight - half, y - this.bobOffset));
   }
 
   // ── Per-frame update ───────────────────────────────────────────────────────
@@ -213,21 +120,9 @@ export class HelicopterManager {
     onHit: (target: T) => void,
     onFire?: () => void,
   ): void {
-    this.animTime += dt;
     this.rotorAngle += HELICOPTER_ROTOR_SPEED * dt;
+    if (!this.tick(dt)) return;
 
-    if (this.state === 'cooldown') {
-      this.cooldownTimer += dt;
-      if (this.cooldownTimer >= HELICOPTER_COOLDOWN) {
-        this.state = 'idle';
-        this.cooldownTimer = 0;
-      }
-      return;
-    }
-
-    if (this.state !== 'active') return;
-
-    this.lifeTimer += dt;
     if (dt > 0) {
       // Smoothed horizontal speed → pitch. Settles back level when hovering.
       this.velX = smoothToward(this.velX, (this.x - this.lastX) / dt, 0.12, dt);
@@ -252,12 +147,7 @@ export class HelicopterManager {
 
     this.updateDarts(dt, targets, onHit);
 
-    if (this.lifeTimer >= HELICOPTER_LIFETIME) {
-      this.state = 'cooldown';
-      this.cooldownTimer = 0;
-      this.darts = [];
-      this.grabbedBy = null;
-    }
+    this.retireIfSpent();
   }
 
   private nearestTarget<T extends DartTarget>(targets: T[]): T | null {
@@ -345,22 +235,15 @@ export class HelicopterManager {
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
 
-  // Remove the helicopter without starting a cooldown (used when the finale begins).
-  clear(): void {
-    this.state = 'idle';
-    this.lifeTimer = 0;
-    this.cooldownTimer = 0;
-    this.fireTimer = 0;
+  protected stow(): void {
     this.darts = [];
-    this.grabbedBy = null;
-    this.bobOffset = 0;
-    this.tilt = 0;
-    this.velX = 0;
   }
 
   reset(): void {
-    this.clear();
-    this.animTime = 0;
+    super.reset();
+    this.bobOffset = 0;
+    this.tilt = 0;
+    this.velX = 0;
     this.rotorAngle = 0;
   }
 }

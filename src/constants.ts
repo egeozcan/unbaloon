@@ -171,6 +171,7 @@ export const PLANE_COOLDOWN = 35;   // seconds before it can be spawned again
 export const PLANE_SIZE_RATIO = 0.18; // full length (incl. wings) relative to screen width
 export const PLANE_MIN_SIZE = 70;     // CSS px floor so it stays visible
 export const PLANE_FADE_DURATION = 1.2; // seconds it fades out at end of life
+export const PLANE_GRAB_RADIUS_RATIO = 0.45; // grab hit radius relative to size (both planes)
 export const PLANE_SPEED = 360;       // CSS px/s — fast strafing speed
 export const PLANE_TURN_RATE = 3.4;   // rad/s — how sharply it can bank/turn around
 export const PLANE_TURN_ACCEL = 9;   // rad/s² — how quickly it rolls into / out of a turn
@@ -223,6 +224,7 @@ export const BULLDOZER_FADE_DURATION = 1.2; // seconds it fades out at end of li
 export const BULLDOZER_SPEED = 300;       // CSS px/s — drive speed while manoeuvring
 export const BULLDOZER_PUSH_SPEED = 160;  // CSS px/s — how fast it shoves a balloon
 export const BULLDOZER_TURN_RATE = 4.2;   // rad/s — how sharply it pivots to its heading
+export const BULLDOZER_HAND_TURN_RATE = 11; // …and when the player swings it round
 export const BULLDOZER_ACCEL = 520;       // CSS px/s² — throttle up / brake
 // The blade sits this far in front of the body centre; a balloon's standoff
 // (where the dozer lines up behind it) is its radius plus this reach, so the
@@ -305,6 +307,8 @@ export const RAIN_RETARGET_MAX = 1.9;
 export const RAIN_EDGE_MARGIN = 8;     // CSS px the cloud keeps clear of the side walls
 export const RAIN_BOB_AMPLITUDE = 5;   // CSS px gentle vertical bob
 export const RAIN_BOB_FREQUENCY = 0.5; // Hz
+export const RAIN_MAX_DROP_RATIO = 0.35; // the player can pull it down by this much of the screen height…
+export const RAIN_DROP_RETURN_TIME = 0.8; // …and it floats back up over about this many seconds
 // Rain effect on balloons: the rise-speed multiplier is driven down PAST zero, so
 // soaked balloons drift downward (at 40% of their rise speed) instead of merely
 // stalling. The cloud stops weighing on balloons resting at the floor, so they
@@ -389,6 +393,8 @@ export const FIRETRUCK_NOZZLE_DY = -0.42;   // …and this far above it on a sta
 export const FIRETRUCK_MAX_SWIVEL = 1.15;   // radians the monitor may swing either side of straight up (~66°)
 export const FIRETRUCK_AIM_SPEED = 4.6;     // rad/s the monitor eases toward its target aim
 export const FIRETRUCK_AIM_ACCEL = 14;      // rad/s² — the monitor swings up to speed and settles
+export const FIRETRUCK_HAND_AIM_SPEED = 14; // the same two when the player is doing the aiming
+export const FIRETRUCK_HAND_AIM_ACCEL = 160;
 // The water jet (an upward fan from the nozzle):
 export const FIRETRUCK_SPRAY_RANGE_RATIO = 3.6; // jet reach relative to body length (size)
 export const FIRETRUCK_SPRAY_HALF_ANGLE = 0.22; // half-angle of the spray cone (~13°); balloons within it get wet

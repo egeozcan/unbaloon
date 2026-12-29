@@ -7,6 +7,7 @@ import {
   BULLDOZER_SPEED,
   BULLDOZER_PUSH_SPEED,
   BULLDOZER_TURN_RATE,
+  BULLDOZER_HAND_TURN_RATE,
   BULLDOZER_ACCEL,
   BULLDOZER_BLADE_REACH_RATIO,
   BULLDOZER_BLADE_HALF_RATIO,
@@ -14,9 +15,9 @@ import {
   BULLDOZER_PIN_SLACK,
   BULLDOZER_CRUSH_INTERVAL,
 } from './constants';
-import { vehicleButtonRadius, vehicleButtonX, vehicleButtonY } from './buttonLayout';
-
-export type BulldozerState = 'idle' | 'active' | 'cooldown';
+import { steer } from './flight';
+import { bladeMeets, bladePush } from './blade';
+import { Toy, type Grip } from './toy';
 
 // The shape the bulldozer needs from a balloon. Balloon satisfies this
 // structurally, so the manager stays decoupled and unit-testable with fakes.
@@ -36,25 +37,7 @@ export interface PushTarget {
   hitTest(px: number, py: number): boolean;
 }
 
-// Smallest signed angle to rotate `from` toward `to`, in (-π, π].
-function angleDiff(from: number, to: number): number {
-  let d = (to - from) % (Math.PI * 2);
-  if (d > Math.PI) d -= Math.PI * 2;
-  if (d < -Math.PI) d += Math.PI * 2;
-  return d;
-}
-
-// Turn `current` toward `target` by at most `maxStep` radians.
-function steer(current: number, target: number, maxStep: number): number {
-  const d = angleDiff(current, target);
-  if (d > maxStep) return current + maxStep;
-  if (d < -maxStep) return current - maxStep;
-  return target;
-}
-
-export class BulldozerManager {
-  state: BulldozerState = 'idle';
-
+export class BulldozerManager extends Toy {
   // Position (body centre) and facing heading (radians; 0 = pointing right).
   x: number = 0;
   y: number = 0;
@@ -65,10 +48,6 @@ export class BulldozerManager {
   // True on the frame a crush bite lands — the renderer judders the blade.
   crushing: boolean = false;
 
-  private animTime: number = 0;
-  private lifeTimer: number = 0;
-  private cooldownTimer: number = 0;
-
   // Active sub-behaviour: line up behind a balloon ('seek'), then sweep its whole
   // lane into the wall and crush the row ('push').
   private phase: 'seek' | 'push' = 'seek';
@@ -78,98 +57,50 @@ export class BulldozerManager {
   private sweepY: number = 0;  // locked lane centre for the current push
   private crushTimer: number = 0;
 
-  private screenWidth: number = 0;
-  private screenHeight: number = 0;
+  constructor() {
+    super({
+      lifetime: BULLDOZER_LIFETIME,
+      cooldown: BULLDOZER_COOLDOWN,
+      fade: BULLDOZER_FADE_DURATION,
+      sizeRatio: BULLDOZER_SIZE_RATIO,
+      minSize: BULLDOZER_MIN_SIZE,
+      side: 'left',
+      slot: 2,
+    });
+  }
 
-  setScreenSize(width: number, height: number): void {
-    this.screenWidth = width;
-    this.screenHeight = height;
-    // Keep an active bulldozer on-screen after a resize / rotation.
-    if (this.state === 'active') this.clampToScreen();
+  protected refit(): void {
+    this.clampToScreen();
   }
 
   // ── Sizing / geometry ──────────────────────────────────────────────────────
-
-  get size(): number {
-    return Math.max(BULLDOZER_MIN_SIZE, this.screenWidth * BULLDOZER_SIZE_RATIO);
-  }
 
   // How far in front of the body centre the blade reaches.
   get bladeReach(): number {
     return this.size * BULLDOZER_BLADE_REACH_RATIO;
   }
 
-  // Third button in the shared left-edge column (see buttonLayout.ts).
-  get buttonRadius(): number {
-    return vehicleButtonRadius(this.screenWidth, this.screenHeight);
-  }
+  // ── Spawning ───────────────────────────────────────────────────────────────
 
-  get buttonX(): number {
-    return vehicleButtonX(this.screenWidth, this.screenHeight);
-  }
-
-  get buttonY(): number {
-    return vehicleButtonY(2, this.screenWidth, this.screenHeight);
-  }
-
-  // Fade in on spawn, fade out at end of life.
-  get alpha(): number {
-    if (this.state !== 'active') return 0;
-    const fadeIn = Math.min(1, this.lifeTimer / 0.3);
-    const remaining = BULLDOZER_LIFETIME - this.lifeTimer;
-    const fadeOut = Math.min(1, remaining / BULLDOZER_FADE_DURATION);
-    return Math.max(0, Math.min(fadeIn, fadeOut));
-  }
-
-  // 0 → 1 as the cooldown completes (for the button's loading ring).
-  get cooldownProgress(): number {
-    if (this.state !== 'cooldown') return 1;
-    return Math.min(1, this.cooldownTimer / BULLDOZER_COOLDOWN);
-  }
-
-  get isActive(): boolean {
-    return this.state === 'active';
-  }
-
-  get isAvailable(): boolean {
-    return this.state === 'idle';
-  }
-
-  // Gentle 0 → 1 oscillation for the idle button's invite-to-tap pulse.
-  get buttonPulse(): number {
-    return 0.5 + 0.5 * Math.sin(this.animTime * Math.PI * 2 * 0.8);
-  }
-
-  // ── Spawn button ───────────────────────────────────────────────────────────
-
-  buttonHitTest(px: number, py: number): boolean {
-    const dx = px - this.buttonX;
-    const dy = py - this.buttonY;
-    const r = this.buttonRadius * 1.25; // generous touch target
-    return dx * dx + dy * dy <= r * r;
-  }
-
-  // Returns true if the tap spawned a bulldozer.
-  trySpawn(px: number, py: number): boolean {
-    if (this.state !== 'idle') return false;
-    if (!this.buttonHitTest(px, py)) return false;
-    this.spawn();
-    return true;
-  }
-
-  spawn(): void {
-    this.state = 'active';
-    this.lifeTimer = 0;
-    this.phase = 'seek';
-    this.caught = [];
-    this.crushTimer = 0;
-    this.crushing = false;
-    // Roll out from the button, facing into the play area. The button is the
-    // lowest of the three, so clamp in case it sits near the bottom edge.
+  protected deploy(): void {
+    // Roll out from the button, facing into the play area. Clamp in
+    // case the button sits near the bottom edge.
     this.x = Math.max(this.size * 0.5, this.buttonX);
     this.y = this.buttonY;
     this.heading = 0;
     this.speed = 0;
+    this.clampToScreen();
+  }
+
+  // ── Being held ─────────────────────────────────────────────────────────────
+
+  protected gripAt(px: number, py: number): Grip | null {
+    return Math.hypot(px - this.x, py - this.y) <= this.size * 0.5 ? 'body' : null;
+  }
+
+  protected moveTo(x: number, y: number): void {
+    this.x = x;
+    this.y = y;
     this.clampToScreen();
   }
 
@@ -180,36 +111,55 @@ export class BulldozerManager {
     targets: T[],
     onCrush: (target: T) => void,
   ): void {
-    this.animTime += dt;
+    if (!this.tick(dt)) return;
 
-    if (this.state === 'cooldown') {
-      this.cooldownTimer += dt;
-      if (this.cooldownTimer >= BULLDOZER_COOLDOWN) {
-        this.state = 'idle';
-        this.cooldownTimer = 0;
-      }
-      return;
-    }
-
-    if (this.state !== 'active') return;
-
-    this.lifeTimer += dt;
     this.crushing = false;
 
-    const x0 = this.x;
-    const y0 = this.y;
-    if (this.phase === 'push') this.updatePush(dt, targets, onCrush);
+    const [x0, y0] = this.sweepStart();
+    if (this.isDriven || x0 !== this.x || y0 !== this.y) this.pushByHand(x0, y0, dt, targets, onCrush);
+    else if (this.phase === 'push') this.updatePush(dt, targets, onCrush);
     else this.updateSeek(dt, targets);
     // Tracks roll by the distance actually covered along the heading (negative
     // when the dozer backs or is shoved backwards).
     this.trackPhase += (this.x - x0) * Math.cos(this.heading) + (this.y - y0) * Math.sin(this.heading);
 
-    if (this.lifeTimer >= BULLDOZER_LIFETIME) {
-      this.releaseAll();
-      this.state = 'cooldown';
-      this.cooldownTimer = 0;
-      this.phase = 'seek';
+    this.retireIfSpent();
+  }
+
+  // The player drives: the blade shoves along whatever it is driven into, and still
+  // crushes what ends up against a wall. Backing off or steering out of the lane leaves
+  // the balloons behind; letting go mid-push leaves the dozer to finish the job.
+  private pushByHand<T extends PushTarget>(
+    fromX: number,
+    fromY: number,
+    dt: number,
+    targets: T[],
+    onCrush: (target: T) => void,
+  ): void {
+    const ahead = this.caught.length > 0 ? this.pushDir : Math.cos(this.heading) >= 0 ? 1 : -1;
+    const dir = this.dragDir || ahead;
+    if (dir !== this.pushDir) this.dropCaught();
+    this.pushDir = dir;
+    this.heading = steer(this.heading, dir < 0 ? Math.PI : 0, BULLDOZER_HAND_TURN_RATE * dt);
+    this.speed = 0;
+
+    const from = fromX + dir * this.bladeReach;
+    const to = this.x + dir * this.bladeReach;
+    this.keepCaught(b => this.inLane(b) && dir * (b.x - to) <= b.radiusX + this.size * 0.25);
+    for (const b of targets) {
+      if (this.caught.includes(b) || b.loaded || !b.hitTest(b.x, b.y)) continue;
+      if (!bladeMeets(b, from, to, dir)) continue;
+      // The lane the blade was in as it reached the balloon (the drive may be diagonal).
+      const along = from === to ? 1 : Math.max(0, Math.min(1, (b.x - from) / (to - from)));
+      if (!this.inLane(b, fromY + (this.y - fromY) * along) && !this.inLane(b)) continue;
+      b.dragged = true;
+      this.caught.push(b);
     }
+    for (const b of this.caught) bladePush(b, from, to, dir, this.screenWidth, dt);
+    this.crushPinned(dt, onCrush);
+
+    this.phase = this.caught.length > 0 ? 'push' : 'seek';
+    this.sweepY = this.y;
   }
 
   // Pick the nearest poppable balloon, drive in behind it (on the side away from
@@ -261,26 +211,7 @@ export class BulldozerManager {
   // Sweep the whole lane: scoop every balloon in front of the blade, herd them
   // into the wall, and crush the pinned row together in rhythmic bites.
   private updatePush<T extends PushTarget>(dt: number, targets: T[], onCrush: (target: T) => void): void {
-    // Keep only still-poppable balloons, re-asserting their freeze each frame so
-    // an external clear (e.g. the player grabbing and releasing one mid-shove)
-    // self-heals instead of letting it drift out from under the blade.
-    const stillCaught: PushTarget[] = [];
-    for (const b of this.caught) {
-      // A balloon the tractor has loaded belongs solely to it now — drop it and
-      // clear our freeze so it isn't held by both vehicles (the tractor uses its
-      // own `loaded` flag to freeze it).
-      if (b.loaded) {
-        b.dragged = false;
-        continue;
-      }
-      if (b.hitTest(b.x, b.y)) {
-        b.dragged = true;
-        stillCaught.push(b);
-      } else {
-        b.dragged = false;
-      }
-    }
-    this.caught = stillCaught;
+    this.keepCaught(() => true);
 
     // Scoop any other poppable balloon whose body overlaps the blade's lane and
     // sits ahead of the blade (between it and the wall).
@@ -328,18 +259,38 @@ export class BulldozerManager {
       }
     }
 
-    // Crush every pinned balloon together, in rhythmic bites.
+    this.crushPinned(dt, onCrush);
+  }
+
+  // Keep only still-poppable balloons, re-asserting their freeze each frame so an
+  // external clear (e.g. the player grabbing and releasing one mid-shove) self-heals
+  // instead of letting it drift out from under the blade.
+  private keepCaught(stillHeld: (b: PushTarget) => boolean): void {
+    this.caught = this.caught.filter((b) => {
+      // A balloon the tractor has loaded belongs solely to it now — drop it and clear
+      // our freeze so it isn't held by both vehicles (the tractor uses its own `loaded`
+      // flag to freeze it).
+      b.dragged = !b.loaded && b.hitTest(b.x, b.y) && stillHeld(b);
+      return b.dragged;
+    });
+  }
+
+  private dropCaught(): void {
+    this.keepCaught(() => false);
+  }
+
+  // Crush every pinned balloon together, in rhythmic bites.
+  private crushPinned<T extends PushTarget>(dt: number, onCrush: (target: T) => void): void {
     const pinned = this.caught.filter((b) => this.isPinned(b));
-    if (pinned.length > 0) {
-      this.crushTimer += dt;
-      if (this.crushTimer >= BULLDOZER_CRUSH_INTERVAL) {
-        this.crushTimer = 0;
-        this.crushing = true;
-        for (const b of pinned) onCrush(b as T);
-      }
-    } else {
+    if (pinned.length === 0) {
       this.crushTimer = 0;
+      return;
     }
+    this.crushTimer += dt;
+    if (this.crushTimer < BULLDOZER_CRUSH_INTERVAL) return;
+    this.crushTimer = 0;
+    this.crushing = true;
+    for (const b of pinned) onCrush(b as T);
   }
 
   private throttle(goal: number, dt: number): void {
@@ -354,8 +305,8 @@ export class BulldozerManager {
   }
 
   // A balloon whose body overlaps the blade's vertical capture lane.
-  private inLane(t: PushTarget): boolean {
-    return Math.abs(t.y - this.y) <= this.size * BULLDOZER_BLADE_HALF_RATIO + t.radiusY;
+  private inLane(t: PushTarget, laneY = this.y): boolean {
+    return Math.abs(t.y - laneY) <= this.size * BULLDOZER_BLADE_HALF_RATIO + t.radiusY;
   }
 
   // A balloon at or beyond the blade front, on the wall side (so the blade can
@@ -402,28 +353,18 @@ export class BulldozerManager {
     this.y = Math.max(half, Math.min(this.screenHeight - half, this.y));
   }
 
-  // Release every caught balloon (unfreeze) and forget them.
-  private releaseAll(): void {
-    for (const b of this.caught) b.dragged = false;
-    this.caught = [];
-  }
-
   // ── Lifecycle ──────────────────────────────────────────────────────────────
 
-  // Remove the bulldozer without starting a cooldown (used when the finale begins).
-  clear(): void {
-    this.releaseAll();
-    this.state = 'idle';
-    this.lifeTimer = 0;
-    this.cooldownTimer = 0;
-    this.crushTimer = 0;
+  // Release every caught balloon (unfreeze) and forget them.
+  protected stow(): void {
+    this.dropCaught();
     this.phase = 'seek';
+    this.crushTimer = 0;
     this.crushing = false;
   }
 
   reset(): void {
-    this.clear();
-    this.animTime = 0;
+    super.reset();
     this.trackPhase = 0;
     this.speed = 0;
     this.heading = 0;

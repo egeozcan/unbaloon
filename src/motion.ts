@@ -82,3 +82,21 @@ export function smoothToward(current: number, target: number, tau: number, dt: n
   if (tau <= 0) return target;
   return target + (current - target) * Math.exp(-dt / tau);
 }
+
+// Distance from the point (px, py) to the segment a → b. Used to sweep a tool along
+// the path it covered in one frame, so nothing slips through between two positions.
+export function segmentPointDistance(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  px: number,
+  py: number,
+): number {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const lengthSquared = dx * dx + dy * dy;
+  if (lengthSquared === 0) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lengthSquared));
+  return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
+}

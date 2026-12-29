@@ -13,10 +13,11 @@ import {
   RAIN_BOB_AMPLITUDE,
   RAIN_BOB_FREQUENCY,
   RAIN_BAND_WIDTH_RATIO,
+  RAIN_MAX_DROP_RATIO,
+  RAIN_DROP_RETURN_TIME,
 } from './constants';
-import { vehicleButtonRadius, effectButtonX, effectButtonY } from './buttonLayout';
-
-export type RainCloudState = 'idle' | 'active' | 'cooldown';
+import { smoothToward } from './motion';
+import { Toy, type Grip } from './toy';
 
 // The shape the rain cloud needs from a balloon. Balloon satisfies this
 // structurally, so the manager stays decoupled and unit-testable with fakes. The
@@ -33,41 +34,37 @@ export interface RainTarget {
   applyRainWeight(): void;
 }
 
-export class RainCloudManager {
-  state: RainCloudState = 'idle';
-
+export class RainCloudManager extends Toy {
   // Cloud centre x (wanders) and the drift target it is easing toward.
   x: number = 0;
-  animTime: number = 0; // drives the bob and the falling-drop animation (read by the renderer)
+  private drop: number = 0; // how far below its usual height the player has pulled it
 
   private targetX: number = 0;
   private retargetTimer: number = 0;
   private retargetInterval: number = RAIN_RETARGET_MIN;
-  private lifeTimer: number = 0;
-  private cooldownTimer: number = 0;
 
-  private screenWidth: number = 0;
-  private screenHeight: number = 0;
+  constructor() {
+    super({
+      lifetime: RAIN_LIFETIME,
+      cooldown: RAIN_COOLDOWN,
+      fade: RAIN_FADE_DURATION,
+      sizeRatio: RAIN_SIZE_RATIO,
+      minSize: RAIN_MIN_SIZE,
+      side: 'right',
+      slot: 0,
+    });
+  }
 
-  setScreenSize(width: number, height: number): void {
-    this.screenWidth = width;
-    this.screenHeight = height;
-    // Keep an active cloud on-screen after a resize / rotation.
-    if (this.state === 'active') {
-      this.x = this.clampX(this.x);
-      this.targetX = this.clampX(this.targetX);
-    }
+  protected refit(): void {
+    this.x = this.clampX(this.x);
+    this.targetX = this.clampX(this.targetX);
   }
 
   // ── Sizing / geometry ──────────────────────────────────────────────────────
 
-  get size(): number {
-    return Math.max(RAIN_MIN_SIZE, this.screenWidth * RAIN_SIZE_RATIO);
-  }
-
-  // Cloud centre y — fixed near the top with a slow bob so it feels alive.
+  // Cloud centre y — near the top, with a slow bob so it feels alive.
   get y(): number {
-    const base = this.screenHeight * RAIN_TOP_RATIO;
+    const base = this.screenHeight * RAIN_TOP_RATIO + this.drop;
     return base + Math.sin(this.animTime * RAIN_BOB_FREQUENCY * Math.PI * 2) * RAIN_BOB_AMPLITUDE;
   }
 
@@ -104,68 +101,28 @@ export class RainCloudManager {
     return Math.max(left, Math.min(right, x));
   }
 
-  // First effect button — top of the right-edge column (see buttonLayout.ts).
-  get buttonRadius(): number {
-    return vehicleButtonRadius(this.screenWidth, this.screenHeight);
-  }
+  // ── Spawning ───────────────────────────────────────────────────────────────
 
-  get buttonX(): number {
-    return effectButtonX(this.screenWidth, this.screenHeight);
-  }
-
-  get buttonY(): number {
-    return effectButtonY(0, this.screenWidth, this.screenHeight);
-  }
-
-  // Fade in on spawn, fade out at end of life.
-  get alpha(): number {
-    if (this.state !== 'active') return 0;
-    const fadeIn = Math.min(1, this.lifeTimer / 0.3);
-    const remaining = RAIN_LIFETIME - this.lifeTimer;
-    const fadeOut = Math.min(1, remaining / RAIN_FADE_DURATION);
-    return Math.max(0, Math.min(fadeIn, fadeOut));
-  }
-
-  // 0 → 1 as the cooldown completes (for the button's loading ring).
-  get cooldownProgress(): number {
-    if (this.state !== 'cooldown') return 1;
-    return Math.min(1, this.cooldownTimer / RAIN_COOLDOWN);
-  }
-
-  get isActive(): boolean {
-    return this.state === 'active';
-  }
-
-  get isAvailable(): boolean {
-    return this.state === 'idle';
-  }
-
-  // Gentle 0 → 1 oscillation for the idle button's invite-to-tap pulse.
-  get buttonPulse(): number {
-    return 0.5 + 0.5 * Math.sin(this.animTime * Math.PI * 2 * 0.8);
-  }
-
-  // ── Spawn button ─────────────────────────────────────────────────────────────
-
-  buttonHitTest(px: number, py: number): boolean {
-    const dx = px - this.buttonX;
-    const dy = py - this.buttonY;
-    const r = this.buttonRadius * 1.25; // generous touch target
-    return dx * dx + dy * dy <= r * r;
-  }
-
-  // Returns true if the tap summoned a rain cloud.
-  trySpawn(px: number, py: number): boolean {
-    if (this.state !== 'idle') return false;
-    if (!this.buttonHitTest(px, py)) return false;
-    this.spawn();
-    return true;
-  }
-
-  spawn(): void {
-    this.state = 'active';
-    this.lifeTimer = 0;
+  protected deploy(): void {
     this.x = this.clampX(this.screenWidth / 2); // drift in from the centre
+    this.drop = 0;
+    this.pickTarget();
+  }
+
+  // ── Being held ─────────────────────────────────────────────────────────────
+
+  // The cloud itself, not the rain under it.
+  protected gripAt(px: number, py: number): Grip | null {
+    return this.inBox(px, py, 0.55, -0.36, 0.38) ? 'body' : null;
+  }
+
+  protected moveTo(x: number, y: number): void {
+    this.x = this.clampX(x);
+    const top = this.y - this.drop;
+    this.drop = Math.max(0, Math.min(this.screenHeight * RAIN_MAX_DROP_RATIO, y - top));
+  }
+
+  protected handBack(): void {
     this.pickTarget();
   }
 
@@ -175,27 +132,15 @@ export class RainCloudManager {
   // toward the ground vehicles. The cloud claims nothing, so there is no callback:
   // it just calls `applyRainWeight()` on targets.
   update<T extends RainTarget>(dt: number, balloons: T[]): void {
-    this.animTime += dt;
+    if (!this.tick(dt)) return;
 
-    if (this.state === 'cooldown') {
-      this.cooldownTimer += dt;
-      if (this.cooldownTimer >= RAIN_COOLDOWN) {
-        this.state = 'idle';
-        this.cooldownTimer = 0;
-      }
-      return;
+    if (!this.isDriven) {
+      this.wander(dt);
+      this.drop = smoothToward(this.drop, 0, RAIN_DROP_RETURN_TIME, dt);
     }
-
-    if (this.state !== 'active') return;
-
-    this.lifeTimer += dt;
-    this.wander(dt);
     this.rainOn(balloons);
 
-    if (this.lifeTimer >= RAIN_LIFETIME) {
-      this.state = 'cooldown';
-      this.cooldownTimer = 0;
-    }
+    this.retireIfSpent();
   }
 
   // Drift toward the current target; pick a fresh one once reached or the dwell
@@ -254,20 +199,5 @@ export class RainCloudManager {
       if (b.x < cx - half || b.x > cx + half) continue;
       b.applyRainWeight();
     }
-  }
-
-  // ── Lifecycle ──────────────────────────────────────────────────────────────
-
-  // Remove the cloud without starting a cooldown (used when the finale begins).
-  // Balloons it was soaking dry off and recover on their own — nothing to release.
-  clear(): void {
-    this.state = 'idle';
-    this.lifeTimer = 0;
-    this.cooldownTimer = 0;
-  }
-
-  reset(): void {
-    this.clear();
-    this.animTime = 0;
   }
 }
